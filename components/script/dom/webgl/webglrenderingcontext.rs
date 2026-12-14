@@ -101,6 +101,34 @@ fn has_invalid_blend_constants(arg1: u32, arg2: u32) -> bool {
     }
 }
 
+fn is_stencil_func(func: u32) -> bool {
+    matches!(
+        func,
+        constants::NEVER |
+            constants::LESS |
+            constants::EQUAL |
+            constants::LEQUAL |
+            constants::GREATER |
+            constants::NOTEQUAL |
+            constants::GEQUAL |
+            constants::ALWAYS
+    )
+}
+
+/// Sets the front and/or back entry of a `(front, back)` stencil field, returning `false` when
+/// `face` is not a valid face.
+fn set_stencil_face<T: Copy>(face: u32, field: &Cell<(T, T)>, value: T) -> bool {
+    let mut pair = field.get();
+    match face {
+        constants::FRONT => pair.0 = value,
+        constants::BACK => pair.1 = value,
+        constants::FRONT_AND_BACK => pair = (value, value),
+        _ => return false,
+    }
+    field.set(pair);
+    true
+}
+
 pub(crate) fn uniform_get<T, F>(triple: (&WebGLRenderingContext, WebGLProgramId, i32), f: F) -> T
 where
     F: FnOnce(WebGLProgramId, i32, generic_channel::GenericSender<T>) -> WebGLCommand,
@@ -199,6 +227,12 @@ pub(crate) struct WebGLRenderingContext {
     current_vertex_attribs: DomRefCell<Box<[VertexAttrib]>>,
     current_scissor: Cell<(i32, i32, u32, u32)>,
     current_clear_color: Cell<(f32, f32, f32, f32)>,
+    // The WebGL view of the front and back stencil state, which `GLState` keeps on the WebGL
+    // thread and cannot be queried from here.
+    stencil_write_mask: Cell<(u32, u32)>,
+    stencil_func_ref: Cell<(i32, i32)>,
+    stencil_func_mask: Cell<(u32, u32)>,
+    default_framebuffer_stencil_bits: u32,
     #[no_trace]
     size: Cell<Size2D<u32>>,
     extension_manager: WebGLExtensions,
@@ -236,6 +270,9 @@ impl WebGLRenderingContext {
         };
 
         let (sender, receiver) = webgl_channel().unwrap();
+        // The WebGL spec guarantees at least 8 stencil bits when the attribute is requested, and
+        // WebGL fakes having no stencil buffer entirely when it is not.
+        let default_framebuffer_stencil_bits = if attrs.stencil { 8 } else { 0 };
         webgl_chan
             .send(WebGLMsg::CreateContext(
                 webview_id.into(),
@@ -271,6 +308,10 @@ impl WebGLRenderingContext {
                 current_scissor: Cell::new((0, 0, size.width, size.height)),
                 size: Cell::new(ctx_data.size),
                 current_clear_color: Cell::new((0.0, 0.0, 0.0, 0.0)),
+                stencil_write_mask: Cell::new((u32::MAX, u32::MAX)),
+                stencil_func_ref: Cell::new((0, 0)),
+                stencil_func_mask: Cell::new((u32::MAX, u32::MAX)),
+                default_framebuffer_stencil_bits,
                 extension_manager: WebGLExtensions::new(
                     webgl_version,
                     ctx_data.api_type,
@@ -567,6 +608,47 @@ impl WebGLRenderingContext {
             },
             None => Ok(()),
         }
+    }
+
+    /// Rejects a draw when the front and back stencil state disagree and the draw framebuffer
+    /// actually has a stencil buffer.
+    ///
+    /// <https://registry.khronos.org/webgl/specs/latest/1.0/#STENCIL_SEPARATE_LIMIT>
+    fn validate_stencil_settings(&self) -> WebGLResult<()> {
+        if !self.capabilities.is_enabled(constants::STENCIL_TEST)? {
+            return Ok(());
+        }
+
+        let stencil_bits = self
+            .bound_draw_framebuffer
+            .get()
+            .map_or(self.default_framebuffer_stencil_bits, |fb| {
+                fb.stencil_bits()
+            });
+        if stencil_bits == 0 {
+            return Ok(());
+        }
+
+        let max = (1u32 << stencil_bits) - 1;
+        let max_ref = max as i32;
+        let write_masks = self.stencil_write_mask.get();
+        let func_masks = self.stencil_func_mask.get();
+        let func_refs = self.stencil_func_ref.get();
+        let front = (
+            write_masks.0 & max,
+            func_masks.0 & max,
+            func_refs.0.clamp(0, max_ref),
+        );
+        let back = (
+            write_masks.1 & max,
+            func_masks.1 & max,
+            func_refs.1.clamp(0, max_ref),
+        );
+
+        if front != back {
+            return Err(InvalidOperation);
+        }
+        Ok(())
     }
 
     /// Validates the bound framebuffer for an operation that reads its color; returns
@@ -1243,6 +1325,7 @@ impl WebGLRenderingContext {
         };
 
         self.validate_framebuffer()?;
+        self.validate_stencil_settings()?;
 
         if count == 0 || primcount == 0 {
             return Ok(());
@@ -1331,6 +1414,7 @@ impl WebGLRenderingContext {
         };
 
         self.validate_framebuffer()?;
+        self.validate_stencil_settings()?;
 
         if count == 0 || primcount == 0 {
             return Ok(());
@@ -4367,54 +4451,35 @@ impl WebGLRenderingContextMethods<crate::DomTypeHolder> for WebGLRenderingContex
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
     fn StencilFunc(&self, func: u32, ref_: i32, mask: u32) {
-        match func {
-            constants::NEVER |
-            constants::LESS |
-            constants::EQUAL |
-            constants::LEQUAL |
-            constants::GREATER |
-            constants::NOTEQUAL |
-            constants::GEQUAL |
-            constants::ALWAYS => self.send_command(WebGLCommand::StencilFunc(func, ref_, mask)),
-            _ => self.webgl_error(InvalidEnum),
+        if !is_stencil_func(func) {
+            return self.webgl_error(InvalidEnum);
         }
+        self.stencil_func_ref.set((ref_, ref_));
+        self.stencil_func_mask.set((mask, mask));
+        self.send_command(WebGLCommand::StencilFunc(func, ref_, mask));
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
     fn StencilFuncSeparate(&self, face: u32, func: u32, ref_: i32, mask: u32) {
-        match face {
-            constants::FRONT | constants::BACK | constants::FRONT_AND_BACK => (),
-            _ => return self.webgl_error(InvalidEnum),
+        if !is_stencil_func(func) || !set_stencil_face(face, &self.stencil_func_ref, ref_) {
+            return self.webgl_error(InvalidEnum);
         }
-
-        match func {
-            constants::NEVER |
-            constants::LESS |
-            constants::EQUAL |
-            constants::LEQUAL |
-            constants::GREATER |
-            constants::NOTEQUAL |
-            constants::GEQUAL |
-            constants::ALWAYS => {
-                self.send_command(WebGLCommand::StencilFuncSeparate(face, func, ref_, mask))
-            },
-            _ => self.webgl_error(InvalidEnum),
-        }
+        set_stencil_face(face, &self.stencil_func_mask, mask);
+        self.send_command(WebGLCommand::StencilFuncSeparate(face, func, ref_, mask));
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
     fn StencilMask(&self, mask: u32) {
-        self.send_command(WebGLCommand::StencilMask(mask))
+        self.stencil_write_mask.set((mask, mask));
+        self.send_command(WebGLCommand::StencilMask(mask));
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>
     fn StencilMaskSeparate(&self, face: u32, mask: u32) {
-        match face {
-            constants::FRONT | constants::BACK | constants::FRONT_AND_BACK => {
-                self.send_command(WebGLCommand::StencilMaskSeparate(face, mask))
-            },
-            _ => self.webgl_error(InvalidEnum),
-        };
+        if !set_stencil_face(face, &self.stencil_write_mask, mask) {
+            return self.webgl_error(InvalidEnum);
+        }
+        self.send_command(WebGLCommand::StencilMaskSeparate(face, mask));
     }
 
     /// <https://www.khronos.org/registry/webgl/specs/latest/1.0/#5.14.3>

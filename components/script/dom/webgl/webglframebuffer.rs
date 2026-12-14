@@ -311,6 +311,16 @@ impl WebGLFramebuffer {
         self.size.get()
     }
 
+    /// Returns the number of stencil bits of this framebuffer, or 0 if it has no stencil buffer.
+    ///
+    /// <https://registry.khronos.org/webgl/specs/latest/1.0/#STENCIL_SEPARATE_LIMIT>
+    pub(crate) fn stencil_bits(&self) -> u32 {
+        // Every stencil-capable WebGL format has exactly 8 bits. WebGL 2 aliases
+        // `DEPTH_STENCIL_ATTACHMENT` into the stencil slot, so checking both slots covers it.
+        let has_stencil = self.stencil.borrow().is_some() || self.depthstencil.borrow().is_some();
+        if has_stencil { 8 } else { 0 }
+    }
+
     pub(crate) fn get_attachment_formats(
         &self,
     ) -> WebGLResult<(Option<u32>, Option<u32>, Option<u32>)> {
