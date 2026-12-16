@@ -5,6 +5,7 @@ members = [
     "components/svg",
     "components/xpath",
     "ffi/capi",
+    "ports/servo-md",
     "ports/servoshell",
     "tests/capi",
     "tests/unit/*",

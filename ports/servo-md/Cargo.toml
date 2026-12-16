@@ -1,0 +1,37 @@
+[package]
+name = "servo-md"
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+publish = false
+rust-version.workspace = true
+repository.workspace = true
+description = "Headless CLI: open a page (including SPAs) with Servo and print its rendered text for agents"
+
+[[bin]]
+name = "servo-md"
+path = "main.rs"
+bench = false
+
+[lints]
+workspace = true
+
+[dependencies]
+dpi = { workspace = true }
+rustls = { workspace = true, features = ["aws-lc-rs"] }
+url = { workspace = true }
+# Same servo feature set as servoshell (default_base minus media), so both
+# share one build of the engine instead of compiling it twice.
+servo = { workspace = true, default-features = false, features = [
+    "background_hang_monitor",
+    "bluetooth",
+    "geolocation",
+    "testbinding",
+    "bundled",
+    "default_web_features",
+    "default_tooling",
+    "harfrust",
+    "multiprocess",
+    "js_jit",
+] }
