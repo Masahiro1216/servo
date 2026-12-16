@@ -509,16 +509,6 @@ fn main() {
             Some(JSValue::Boolean(true))
         )
     });
-    println!("{text}");
-    if let Some(hidden) = &hidden_text {
-        println!("\n--- hidden content (on the page but not shown) ---");
-        if hidden.is_empty() {
-            println!("(none)");
-        } else {
-            println!("{hidden}");
-        }
-    }
-
     // Did the page send us to a sign-in page?
     let last_url = webview.url();
     let login_required = last_url
@@ -528,6 +518,21 @@ fn main() {
         .as_ref()
         .map(auth::without_query)
         .unwrap_or_default();
+
+    // A sign-in page is not the page asked for: print nothing, so that a caller
+    // never mistakes it for the content.
+    if !login_required {
+        println!("{text}");
+    }
+    if let Some(hidden) = hidden_text.as_ref().filter(|_| !login_required) {
+        println!("\n--- hidden content (on the page but not shown) ---");
+        if hidden.is_empty() {
+            println!("(none)");
+        } else {
+            println!("{hidden}");
+        }
+    }
+
 
     // What was left, and what went wrong.
     let snapshot = virtual_time::snapshot();

@@ -34,7 +34,7 @@ const cases = [
   { name: 'router-home', path: '/router/', has: ['Router heading', 'Router home', 'First article link'] },
   { name: 'router-deep-link', path: '/router/articles/2', has: ['Article 2 title', 'Body of article 2.'], not: ['Loading article...'] },
   // The app sends a signed-out reader to its sign-in page: reported as login required.
-  { name: 'router-redirect', path: '/router/private', has: ['Please sign in to continue'], exit: 7,
+  { name: 'router-redirect', path: '/router/private', exit: 7, empty: true,
     report: (r) => (r.last_url || '').endsWith('/router/login') ? [] : [`last_url is ${r.last_url}`] },
   { name: 'portal', path: '/portal/', has: ['Portal heading', 'Dialog content rendered through a portal.'] },
   { name: 'transition', path: '/transition/',
@@ -120,20 +120,20 @@ const cases = [
   { name: 'auth-cookie', path: '/static/account-cookie.html', args: (f) => ['--cookies', f.cookies],
     has: ['Account page for Fixture User', 'http-only cookie sent'], not: ['stale cookie sent', 'Sign in to continue'],
     report: (r) => r.login_required === false ? [] : ['login_required should be false'], skipChrome: true },
-  { name: 'auth-cookie-missing', path: '/static/account-cookie.html', exit: 7, has: ['Sign in to continue'],
+  { name: 'auth-cookie-missing', path: '/static/account-cookie.html', exit: 7, empty: true,
     report: (r) => r.login_required === true ? [] : ['login_required should be true'], skipChrome: true },
   { name: 'auth-token', path: '/static/account-token.html', args: (f) => ['--local-storage', f.storage],
     has: ['Token account page for Fixture User'], skipChrome: true },
-  { name: 'auth-token-missing', path: '/static/account-token.html', exit: 7, has: ['Sign in to continue'],
+  { name: 'auth-token-missing', path: '/static/account-token.html', exit: 7, empty: true,
     skipChrome: true },
   { name: 'auth-server-redirect', path: '/private/', args: (f) => ['--cookies', f.cookies],
     has: ['Private page for Fixture User'], skipChrome: true },
-  { name: 'auth-server-redirect-missing', path: '/private/', exit: 7, has: ['Sign in to continue'],
+  { name: 'auth-server-redirect-missing', path: '/private/', exit: 7, empty: true,
     report: (r) => (r.last_url || '').includes('?') ? ['last_url must not include the query'] : [], skipChrome: true },
   // A sign-in page whose URL has no sign-in word: only --login-pattern catches it.
   { name: 'auth-pattern-unknown', path: '/static/gate-redirect.html', has: ['Please identify yourself'], skipChrome: true },
   { name: 'auth-pattern', path: '/static/gate-redirect.html', args: () => ['--login-pattern', '/static/gate.html'],
-    exit: 7, skipChrome: true },
+    exit: 7, empty: true, skipChrome: true },
 ];
 
 // Made-up test values, also known to server.mjs.
@@ -243,6 +243,7 @@ for (const c of cases.filter((c) => !process.env.ONLY || c.name.startsWith(proce
     for (const s of c.has || []) if (!text.includes(s)) problems.push(`missing "${s}"`);
     for (const s of c.not || []) if (text.includes(s)) problems.push(`still shows "${s}"`);
     if (c.custom) problems.push(...c.custom(text));
+    if (c.empty && !chromeMode && text.trim() !== '') problems.push('stdout should be empty');
     for (const [s, n] of Object.entries(c.count || {})) {
       const got = text.split(s).length - 1;
       if (got !== n) problems.push(`"${s}" appears ${got}x, expected ${n}`);
