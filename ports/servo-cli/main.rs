@@ -306,10 +306,10 @@ fn main() {
         signed_in_state.push(format!("{set} of {} localStorage items", items.len()));
     }
     webview.load(options.url.clone());
-    let on_page = || {
-        webview.url().is_some_and(|url| url.scheme() != "about")
-            && webview.load_status() == LoadStatus::Complete
-    };
+    let load_started = Instant::now();
+    let on_target = || webview.url().is_some_and(|url| url.scheme() != "about");
+    // The load event never came, and the page was read without it.
+    let mut read_before_load = false;
 
     // Page time: virtual, or real time since start.
     let page_now = || {
@@ -338,25 +338,13 @@ fn main() {
         if Instant::now() >= deadline {
             break End::Timeout;
         }
-        if !on_page() {
+        if !on_target() {
             continue;
         }
-        let budget_start = *budget_start.get_or_insert_with(page_now);
 
         // One consistent look at the threads and the work they wait for.
         let virtual_time::Observation { snapshot, report } = virtual_time::observe();
         slow_check_for_tests();
-        let now = page_now();
-        // A one-shot timer due within the budget: the page will change then, so it is
-        // not stable yet. Intervals and chains of timeouts do not count.
-        let one_shot_pending = snapshot.next_one_shot.is_some_and(|due| {
-            let due = if options.virtual_time {
-                virtual_time::since_origin(due)
-            } else {
-                due.saturating_duration_since(started)
-            };
-            due <= budget_start + options.budget
-        });
 
         // Requests and IndexedDB work still waited for. Ones that take too long (in real
         // time) are dropped from the wait; the run is then not deterministic.
@@ -379,6 +367,36 @@ fn main() {
         }
         let waiting_async = report.async_operations > 0 && !lingering_async;
         let waiting = waiting_requests > 0 || waiting_async;
+
+        // Wait for the load event, unless what holds it back takes too long: a
+        // resource that never arrives (also ones not in the request table, such as
+        // a frame's document) must not keep the page from being read.
+        if webview.load_status() != LoadStatus::Complete {
+            let given_up = snapshot.quiet && !waiting && load_started.elapsed() >= options.linger;
+            if !given_up {
+                continue;
+            }
+            if !read_before_load {
+                read_before_load = true;
+                notes.push(format!(
+                    "the load event did not come within {} s; read without it",
+                    options.linger.as_secs()
+                ));
+            }
+        }
+        let budget_start = *budget_start.get_or_insert_with(page_now);
+        let now = page_now();
+
+        // A one-shot timer due within the budget: the page will change then, so it is
+        // not stable yet. Intervals and chains of timeouts do not count.
+        let one_shot_pending = snapshot.next_one_shot.is_some_and(|due| {
+            let due = if options.virtual_time {
+                virtual_time::since_origin(due)
+            } else {
+                due.saturating_duration_since(started)
+            };
+            due <= budget_start + options.budget
+        });
         // The same test for a later look, without updating what was dropped.
         let still_waiting = |report: &virtual_time::Report| {
             report
@@ -580,6 +598,7 @@ fn main() {
     let deterministic = options.virtual_time &&
         lingering.is_empty() &&
         !lingering_async &&
+        !read_before_load &&
         report.forced_advances == 0 &&
         // Workers, event streams and WebSockets run on real time.
         report.uses.is_empty() &&

@@ -96,6 +96,30 @@ const cases = [
   { name: 'fetch-chain-slow-check', path: '/static/fetch-chain.html?delay=40&work=30000000', env: { SERVO_CLI_TEST_SLOW_CHECK_MS: '30' },
     has: ['Step 1 loaded', 'Step 6 loaded', 'Chain finished'], end: 'complete', skipChrome: true },
 
+  // An image and an async script that never arrive hold back the load event: they
+  // are dropped from the wait (linger) all the same, and the page is read.
+  { name: 'hang-before-load', path: '/static/hang-before-load.html', has: ['Text before load', 'Rendered by script'],
+    exit: 0, maxSeconds: 13,
+    report: (r) => {
+      const problems = [];
+      if (r.lingering.filter((u) => u.endsWith('/api/hang')).length < 1) problems.push(`lingering is ${JSON.stringify(r.lingering)}`);
+      if (r.deterministic) problems.push('should not be deterministic');
+      return problems;
+    }, skipChrome: true },
+
+  // A parser-blocking script, a stylesheet or a frame that never arrives: the load
+  // event never comes. The page is read anyway after the linger time.
+  ...[['sync-script', ['Before the sync-script'], ['After']], ['stylesheet', ['Before the stylesheet', 'After the stylesheet'], []],
+    ['frame', ['Before the frame', 'After the frame'], []]].map(([kind, has, not]) => ({
+    name: `hang-${kind}`, path: `/static/hang-${kind}.html`, has, not, exit: 0, maxSeconds: 13,
+    report: (r) => {
+      const problems = [];
+      if (r.end === 'timeout') problems.push('ended timeout');
+      if (r.deterministic) problems.push('should not be deterministic');
+      if (!r.notes.some((n) => n.includes('load event'))) problems.push(`no note about the load event: ${JSON.stringify(r.notes)}`);
+      return problems;
+    }, skipChrome: true })),
+
   // One-shot timers within the budget are waited for, even with an interval running.
   { name: 'oneshot-later', path: '/static/oneshot-later.html', has: ['Page shell', 'Part at 3 seconds', 'Part at 5 seconds'],
     end: 'stable', skipChrome: true },

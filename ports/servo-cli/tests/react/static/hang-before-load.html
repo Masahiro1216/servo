@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="UTF-8"><title>Hang before load</title>
+<!-- An async script that never arrives holds back the load event. -->
+<script async src="/api/hang?kind=script"></script>
+</head>
+<body>
+<p>Text before load</p>
+<!-- So does an image that never arrives. -->
+<img src="/api/hang?kind=image" alt="never">
+<script>
+document.body.insertAdjacentHTML('beforeend', '<p>Rendered by script</p>');
+</script>
+</body>
+</html>
