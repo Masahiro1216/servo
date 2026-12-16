@@ -2756,6 +2756,12 @@ impl GlobalScope {
         self.with_timers(|timers| timers.schedule_callback(callback, duration, self.timer_source()))
     }
 
+    /// When the earliest one-shot timer of this global is due (see
+    /// [`OneshotTimers::next_one_shot`]).
+    pub(crate) fn next_one_shot_timer(&self) -> Option<std::time::Instant> {
+        self.with_timers(|timers| timers.next_one_shot())
+    }
+
     pub(crate) fn unschedule_callback(&self, handle: OneshotTimerHandle) {
         self.with_timers(|timers| timers.unschedule_callback(handle));
     }

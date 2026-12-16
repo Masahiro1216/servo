@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="UTF-8"><title>One-shot timers</title></head>
+<body>
+<p>Page shell</p>
+<div id="out"></div>
+<script>
+// Content arrives from one-shot timers at 3 s and 5 s (page time), while an
+// interval keeps running in the background without changing the text. The
+// second part comes from a timer set inside the first one's callback.
+var ticks = 0;
+setInterval(function () { ticks++; }, 1000);
+function add(text) {
+  var p = document.createElement('p');
+  p.textContent = text;
+  document.getElementById('out').appendChild(p);
+}
+setTimeout(function () {
+  add('Part at 3 seconds');
+  setTimeout(function () { add('Part at 5 seconds'); }, 2000);
+}, 3000);
+</script>
+</body>
+</html>

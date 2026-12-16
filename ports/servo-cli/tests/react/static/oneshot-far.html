@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="UTF-8"><title>Far timer</title></head>
+<body>
+<p>Shown now</p>
+<script>
+// A one-shot timer past the budget: not something a reader waits for.
+setInterval(function () {}, 1000);
+setTimeout(function () { document.body.append('Shown after a minute'); }, 60000);
+</script>
+</body>
+</html>

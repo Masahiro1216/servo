@@ -345,6 +345,16 @@ fn main() {
         let snapshot = virtual_time::snapshot();
         let report = virtual_time::report();
         let now = page_now();
+        // A one-shot timer due within the budget: the page will change then, so it is
+        // not stable yet. Intervals and chains of timeouts do not count.
+        let one_shot_pending = snapshot.next_one_shot.is_some_and(|due| {
+            let due = if options.virtual_time {
+                virtual_time::since_origin(due)
+            } else {
+                due.saturating_duration_since(started)
+            };
+            due <= budget_start + options.budget
+        });
 
         // Requests and IndexedDB work still waited for. Ones that take too long (in real
         // time) are dropped from the wait; the run is then not deterministic.
@@ -407,7 +417,11 @@ fn main() {
             if nothing_scheduled && wait_found() {
                 break End::Complete;
             }
-            if !nothing_scheduled && watch.settled(now, options.settle) && wait_found() {
+            if !nothing_scheduled &&
+                !one_shot_pending &&
+                watch.settled(now, options.settle) &&
+                wait_found()
+            {
                 break End::Stable;
             }
             if now.saturating_sub(budget_start) >= options.budget {
@@ -443,7 +457,7 @@ fn main() {
         // tasks), so also watch the text every so often.
         if !waiting && watch.real_sampled_at.elapsed() >= Duration::from_millis(250) {
             watch.sample(&servo, &webview, now, deadline);
-            if watch.settled(now, options.settle) && wait_found() {
+            if !one_shot_pending && watch.settled(now, options.settle) && wait_found() {
                 break End::Stable;
             }
             if now.saturating_sub(budget_start) >= options.budget {

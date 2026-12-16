@@ -1091,12 +1091,20 @@ impl ScriptThread {
                 (document.animation_manager().running_animation_count() != 0 ||
                     document.has_active_request_animation_frame_callbacks())
         });
+        let next_one_shot = self
+            .documents
+            .borrow()
+            .iter()
+            .filter(|(_, document)| document.is_fully_active())
+            .filter_map(|(_, document)| document.window().as_global_scope().next_one_shot_timer())
+            .min();
         virtual_time::thread_sleeping(virtual_time::ThreadState {
             generation: 0,
             idle: !needs_rendering_update && !timers.has_due_timer(),
             next_timer,
             timers: timers.len(),
             animation_frames,
+            next_one_shot,
         });
     }
 

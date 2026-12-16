@@ -192,6 +192,10 @@ pub struct ThreadState {
     pub timers: usize,
     /// The page has `requestAnimationFrame` callbacks or running CSS animations.
     pub animation_frames: bool,
+    /// When the earliest one-shot timer (one a reader would wait for, unlike
+    /// `setInterval` or a chain of timeouts) is due, on the page clock: the virtual
+    /// clock when virtual time is on, real time otherwise.
+    pub next_one_shot: Option<Instant>,
 }
 
 struct PageThread {
@@ -429,6 +433,8 @@ pub struct Snapshot {
     pub next_timer: Option<Duration>,
     pub timers: usize,
     pub animation_frames: bool,
+    /// The earliest one-shot timer of any page thread (see [`ThreadState::next_one_shot`]).
+    pub next_one_shot: Option<Instant>,
 }
 
 /// Check whether all page threads are idle.
@@ -459,6 +465,7 @@ pub fn snapshot() -> Snapshot {
         next_timer: after.iter().filter_map(|state| state.next_timer).min(),
         timers: after.iter().map(|state| state.timers).sum(),
         animation_frames: after.iter().any(|state| state.animation_frames),
+        next_one_shot: after.iter().filter_map(|state| state.next_one_shot).min(),
         threads: after,
     }
 }

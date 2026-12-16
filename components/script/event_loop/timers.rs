@@ -571,6 +571,34 @@ impl OneshotTimers {
         self.schedule_timer_call();
     }
 
+    /// When the earliest *one-shot* timer is due, on the page clock (as
+    /// `servo_base::virtual_time::now_instant` gives it). A one-shot timer is one a
+    /// reader would wait for: a `setTimeout` set by the page, or set once more inside
+    /// such a timer's callback (nesting level 1 or 2), and a `<meta http-equiv=refresh>`.
+    /// Periodic work is left out: `setInterval`, chains of `setTimeout` that keep
+    /// setting the next one (nesting level 3 or more), and the other internal timers.
+    /// Used by embedders that report idleness (`servo_base::virtual_time`).
+    pub(crate) fn next_one_shot(&self) -> Option<Instant> {
+        if self.suspended_since.get().is_some() {
+            return None;
+        }
+        let offset = self.suspension_offset.get();
+        self.timers
+            .borrow()
+            .iter()
+            .filter(|timer| match &timer.callback {
+                OneshotTimerOrJsCallback::Js(task) => {
+                    task.data.is_interval == IsInterval::NonInterval && task.data.nesting_level <= 2
+                },
+                OneshotTimerOrJsCallback::NonJs(OneshotTimerCallback::RefreshRedirectDue(_)) => {
+                    true
+                },
+                OneshotTimerOrJsCallback::NonJs(_) => false,
+            })
+            .map(|timer| timer.data.scheduled_for + offset)
+            .min()
+    }
+
     fn base_time(&self) -> Instant {
         let offset = self.suspension_offset.get();
         match self.suspended_since.get() {

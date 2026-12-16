@@ -89,6 +89,13 @@ const cases = [
     report: (r) => (r.notes || []).some((n) => n.startsWith('poll-cap') && n.includes('/api/items')) ? [] : ['no poll-cap note'],
     skipChrome: true },
 
+  // One-shot timers within the budget are waited for, even with an interval running.
+  { name: 'oneshot-later', path: '/static/oneshot-later.html', has: ['Page shell', 'Part at 3 seconds', 'Part at 5 seconds'],
+    end: 'stable', skipChrome: true },
+  // ...but not one past the budget.
+  { name: 'oneshot-far', path: '/static/oneshot-far.html', has: ['Shown now'], not: ['Shown after a minute'],
+    end: 'stable', skipChrome: true },
+
   // Hidden parts: left out by default, listed after the visible text with --hidden.
   { name: 'hidden-default', path: '/static/hidden.html', has: ['Visible heading', 'Overview tab text', 'Visible footer'],
     not: ['Specs tab title', 'Hidden attribute text', 'Invisible but laid out text', 'hidden content'],
