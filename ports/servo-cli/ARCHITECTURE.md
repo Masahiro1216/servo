@@ -95,7 +95,9 @@ C4Component
 
   Container_Boundary(cli, "servo-cli 本体") {
     Component(options, "引数の解析", "main.rs: parse_options", "URL、予算、上限、ファイル、出力の選択")
-    Component(auth, "サインイン状態", "auth.rs", "クッキーファイルと localStorage ファイルの解析、サインインページの判定")
+    Component(auth, "サインイン状態", "auth.rs", "クッキーファイルと localStorage ファイルの解析")
+    Component(login, "サインインページの判定", "login.rs", "URL を単語に分け、ホスト名とパスの区切りごとに判定する")
+    Component(redact, "URL の秘密の除去", "redact.rs", "報告に出す文字列から、URL のクエリとフラグメントを除く")
     Component(loop, "読み終わりの判定", "main.rs: main のループ", "待ち状態を見て、時計を進めるか、終わるかを決める")
     Component(watch, "本文の見張り", "main.rs: TextWatch", "本文を取り直し、最後に変わった時刻を覚える")
     Component(hidden, "隠れた部分の抽出", "hidden.js", "display: none などの要素の文字を、要素の説明付きで集める")
@@ -104,19 +106,22 @@ C4Component
 
   Rel(options, auth, "ファイルのパス")
   Rel(auth, engine, "クッキー、localStorage を入れる")
-  Rel(loop, vt, "snapshot() / advance_to()")
+  Rel(loop, vt, "observe() / advance_to()")
   Rel(loop, watch, "本文を取る時機")
   Rel(watch, engine, "innerText を評価")
   Rel(hidden, engine, "評価（--hidden のとき）")
   Rel(loop, report, "終わり方")
-  Rel(auth, report, "サインインが必要か")
+  Rel(login, report, "サインインが必要か")
+  Rel(report, redact, "出力する前に通す")
 ```
 
 | コンポーネント | 責任 | 主な場所 |
 |---|---|---|
 | 引数の解析 | 引数を `Options` にする。誤りは終了コード 2 | `main.rs` `parse_options` |
-| サインイン状態 | ファイルを読む。値は表示もログもしない。最後の URL がサインインページかを判定する | `auth.rs` |
-| 読み終わりの判定 | 完了、安定、変化中、時間切れを決める。時計を次のタイマーまで進める | `main.rs` `main` |
+| サインイン状態 | ファイルを読む。値は表示もログもしない | `auth.rs` |
+| サインインページの判定 | 最後の URL がサインインページかを判定する | `login.rs` |
+| URL の秘密の除去 | 報告に出す URL から、クエリとフラグメントを除く | `redact.rs` |
+| 読み終わりの判定 | 完了、安定、変化中、時間切れを決める。時計を次のタイマーまで進める。完了は、本文を読んだ後の2回目の確認で確かめる | `main.rs` `main` |
 | 本文の見張り | 本文が最後に変わった時刻（ページの時間）を覚え、安定を判定する | `main.rs` `TextWatch` |
 | 隠れた部分の抽出 | `--hidden` の出力を作る | `hidden.js` |
 | 報告と終了コード | 人が読む報告、JSON、終了コード | `main.rs` |
@@ -130,9 +135,9 @@ C4Component
   title エンジンに足した部品
 
   Container_Boundary(engine, "libservo（フォーク）") {
-    ComponentDb(vt, "virtual_time", "components/shared/base/virtual_time.rs", "時計、スレッドの表、要求の表、問題の記録、snapshot と report")
+    ComponentDb(vt, "virtual_time", "components/shared/base/virtual_time.rs", "時計、スレッドの表、要求の表、問題の記録、observe（状態と要求を1回で読む）")
     Component(clock, "時計の差し替え", "cross_process_instant.rs、timers、script_runtime.rs", "performance.now、Date、setTimeout を仮想時計に向ける")
-    Component(wait, "待ち状態の報告", "messaging.rs、script_thread.rs", "眠る前に状態を書き、起きたら書き直す")
+    Component(wait, "待ち状態の報告", "messaging.rs、script_thread.rs、timers.rs", "眠る前に状態（一番早い1回きりのタイマーを含む）を書き、起きたら書き直す")
     Component(fetch, "通信の記録", "fetch.rs、network_listener.rs", "要求の開始、終了、失敗")
     Component(dom, "DOM の記録", "eventsource、websocket、worker、script 要素、IndexedDB", "流しっぱなしの接続、使った機能、読めなかったスクリプト、未完了の処理")
     Component(site, "状態の書き込み口", "site_data_manager.rs、storage/lib.rs", "localStorage に1件書く。Cookie 型を公開する")
@@ -162,13 +167,17 @@ sequenceDiagram
   M->>E: クッキー、localStorage を入れる
   M->>E: URL を読み込む
   E->>S: HTML、JS、API
+  M->>M: load を待つ（来なければ 8 秒で見切る）
   loop 読み終わるまで
-    M->>V: snapshot()
+    M->>V: observe()（待ち状態と通信の表を1回で）
     alt 待ち状態で、予定がない
       M->>E: innerText を取る
-      M->>M: 完了
-    else 待ち状態で、タイマーがある
-      M->>E: innerText を取る（本文の見張り）
+      M->>V: observe()（増えたのが読み取りの分だけか）
+      M->>M: そうなら完了、違えば見直す
+    else 待ち状態で、予算内に1回きりのタイマーがある
+      M->>V: advance_to(次のタイマー)
+    else 待ち状態で、定期処理だけ
+      M->>E: innerText を取る（本文の見張り。2 秒変わらなければ安定）
       M->>V: advance_to(次のタイマー)
     else 動いている
       M->>M: 少し待つ（実時間）
@@ -176,13 +185,14 @@ sequenceDiagram
   end
   M->>E: innerText（--hidden なら hidden.js も）
   M->>M: サインインページかを判定
-  M-->>A: 標準出力: 本文
-  M-->>A: 標準エラー: 報告と servo-cli-report JSON
+  M-->>A: 標準出力: 本文（サインインページなら何も出さない）
+  M-->>A: 標準エラー: 報告と servo-cli-report JSON（URL のクエリとフラグメントは除く）
   M-->>A: 終了コード
 ```
 
-時計を進める規則（予算、安定の待ち時間 2 秒、通信の打ち切り 8 秒、同じ URL への
-要求 50 回での打ち切り、強制前進）は [DESIGN.md](DESIGN.md) の 5 節にある。
+時計を進める規則（予算、1回きりのタイマーと定期処理の区別、安定の待ち時間 2 秒、
+通信と load の見切り 8 秒、同じ URL への要求 50 回での打ち切り、強制前進）は
+[DESIGN.md](DESIGN.md) の 5 節、完了の確かめ方は 6 節にある。
 
 ## 5. インターフェース定義
 
@@ -207,7 +217,8 @@ servo-cli <url> [--wait <selector>] [--timeout <secs>] [--budget <secs>]
 
 ### 5.2 出力
 
-- **標準出力**: `document.body.innerText`。`--hidden` のときは続けて
+- **標準出力**: `document.body.innerText`。サインインが必要（終了コード 7）の
+  ときは何も出さない。`--hidden` のときは続けて
   `--- hidden content (on the page but not shown) ---` の行と、隠れた部分ごとの
   `[番号] 要素の説明` と文字。
 - **標準エラー**: `servo-cli:` で始まる、人が読む報告。最後の1行は
@@ -224,7 +235,7 @@ servo-cli <url> [--wait <selector>] [--timeout <secs>] [--budget <secs>]
 | 4 | 変化中のまま予算に達した | |
 | 5 | 実時間の上限に達した | |
 | 6 | 問題あり（失敗した通信、未処理の例外、読めなかったスクリプト） | 4、5 より上 |
-| 7 | サインインが必要（サインインページで終わった） | 最優先 |
+| 7 | サインインが必要（サインインページで終わった）。標準出力は空 | 最優先 |
 
 ### 5.4 報告の JSON（`servo-cli-report`）
 
@@ -241,12 +252,14 @@ servo-cli <url> [--wait <selector>] [--timeout <secs>] [--budget <secs>]
 | `lingering` | 配列 | 待つのをやめた通信 |
 | `problems` | 配列 | `{kind, detail}`。kind は `request-failed`、`script-failed`、`exception` |
 | `uses` | 配列 | 使っていた機能（`worker`、`sse`、`websocket`） |
-| `notes` | 配列 | その他のメモ |
+| `notes` | 配列 | その他のメモ（load が来なかった、同じ URL への要求の打ち切り など） |
+
+報告に出す URL は、すべてクエリとフラグメントを除く（例外メッセージの中の URL も）。
 
 ### 5.5 守ること
 
 - クッキー、トークン、localStorage の値は、表示もログもディスクへの保存もしない。
-  報告には件数だけを書く。
+  報告には件数だけを書く。URL のクエリとフラグメントも報告に出さない。
 - 決定論の主張は「サーバーの応答の内容と到着順が同じなら、読む時点と出力は同じ」に限る。
 - 既知の穴（Math.random が固定されない、フォントや画像のデコードを待たない など）は
   [DESIGN.md](DESIGN.md) の 12 節にある。
