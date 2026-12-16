@@ -1,8 +1,8 @@
 {
-  "name": "servo-md-react-fixtures",
+  "name": "servo-cli-react-fixtures",
   "private": true,
   "type": "module",
-  "description": "React pages used to test servo-md. Built output (dist/) is committed so tests need no npm.",
+  "description": "React pages used to test servo-cli. Built output (dist/) is committed so tests need no npm.",
   "scripts": {
     "build": "vite build && node prerender.mjs"
   },

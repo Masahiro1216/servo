@@ -2,12 +2,14 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-//! servo-md: load a URL headless, wait until the page has finished what it is
+//! servo-cli: load a URL headless, wait until the page has finished what it is
 //! doing, and print the page's text. See DESIGN.md.
 //!
 //! By default the page runs on a virtual clock that only moves when the page is
 //! waiting for nothing but time, so that, for the same server answers arriving in the
 //! same order, the page is read at the same point every time.
+
+mod auth;
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -16,12 +18,16 @@ use std::time::{Duration, Instant};
 use dpi::PhysicalSize;
 use servo::virtual_time;
 use servo::{
-    EventLoopWaker, JSValue, LoadStatus, Preferences, RenderingContext, Servo, ServoBuilder,
-    SoftwareRenderingContext, WebView, WebViewBuilder, WebViewDelegate,
+    Cookie, EventLoopWaker, JSValue, LoadStatus, Preferences, RenderingContext, Servo,
+    ServoBuilder, SoftwareRenderingContext, WebView, WebViewBuilder, WebViewDelegate,
 };
 
-const USAGE: &str = "usage: servo-md <url> [--wait <selector>] [--timeout <secs>] [--budget <secs>] \
-                     [--no-virtual-time]";
+const USAGE: &str = "usage: servo-cli <url> [--wait <selector>] [--timeout <secs>] [--budget <secs>] \
+                     [--no-virtual-time] [--cookies <file>] [--local-storage <file>] \
+                     [--login-pattern <text>]...";
+
+/// Exit code when the page sent us to a sign-in page.
+const EXIT_LOGIN_REQUIRED: i32 = 7;
 
 #[derive(Clone)]
 struct NoopWaker;
@@ -53,6 +59,12 @@ struct Options {
     linger: Duration,
     /// Requests to one URL after which the run stops (runaway polling).
     poll_cap: u32,
+    /// Netscape-format cookie file from the user's signed-in browser.
+    cookies: Option<std::path::PathBuf>,
+    /// `localStorage` file (JSON, origin -> items) from the user's signed-in browser.
+    local_storage: Option<std::path::PathBuf>,
+    /// Text in a URL that marks a sign-in page, besides the built-in guess.
+    login_patterns: Vec<String>,
 }
 
 fn parse_options() -> Options {
@@ -67,6 +79,9 @@ fn parse_options() -> Options {
         settle: Duration::from_secs(2),
         linger: Duration::from_secs(8),
         poll_cap: 50,
+        cookies: None,
+        local_storage: None,
+        login_patterns: Vec::new(),
     };
     let seconds = |value: Option<&String>| {
         value
@@ -82,6 +97,13 @@ fn parse_options() -> Options {
             "--timeout" => options.timeout = seconds(it.next()),
             "--budget" => options.budget = seconds(it.next()),
             "--no-virtual-time" => options.virtual_time = false,
+            "--cookies" => options.cookies = Some(it.next().unwrap_or_else(|| usage()).into()),
+            "--local-storage" => {
+                options.local_storage = Some(it.next().unwrap_or_else(|| usage()).into())
+            },
+            "--login-pattern" => options
+                .login_patterns
+                .push(it.next().cloned().unwrap_or_else(|| usage())),
             _ if arg.starts_with("--") => usage(),
             _ => url = Some(arg.clone()),
         }
@@ -169,6 +191,27 @@ fn main() {
         .expect("Error initializing crypto provider");
 
     let options = parse_options();
+    let read_file = |path: &std::path::Path, what: &str| {
+        std::fs::read_to_string(path).unwrap_or_else(|error| {
+            eprintln!(
+                "servo-cli: cannot read the {what} file {}: {error}",
+                path.display()
+            );
+            std::process::exit(2);
+        })
+    };
+    let cookies = options.cookies.as_deref().map(|path| {
+        auth::parse_cookie_file(&read_file(path, "cookie")).unwrap_or_else(|error| {
+            eprintln!("servo-cli: {error}");
+            std::process::exit(2);
+        })
+    });
+    let storage_items = options.local_storage.as_deref().map(|path| {
+        auth::parse_storage_file(&read_file(path, "localStorage")).unwrap_or_else(|error| {
+            eprintln!("servo-cli: {error}");
+            std::process::exit(2);
+        })
+    });
     let started = Instant::now();
     let deadline = started + options.timeout;
 
@@ -196,10 +239,69 @@ fn main() {
         .preferences(preferences)
         .event_loop_waker(Box::new(NoopWaker))
         .build();
+    // Open a blank page first, so the signed-in state is in place before the page
+    // asks for anything.
     let webview = WebViewBuilder::new(&servo, rendering_context.clone())
         .delegate(Rc::new(Delegate))
-        .url(options.url.clone())
         .build();
+    // A load sent before the blank page is ready is dropped, so wait for it.
+    while webview.load_status() != LoadStatus::Complete && Instant::now() < deadline {
+        servo.spin_event_loop();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let mut signed_in_state = Vec::new();
+    if let Some(cookies) = &cookies {
+        let mut set = 0;
+        for line in cookies {
+            let mut builder = Cookie::build((line.name.clone(), line.value.clone()))
+                .path(line.path.clone())
+                .secure(line.secure)
+                .http_only(line.http_only);
+            if line.include_subdomains {
+                builder = builder.domain(line.host.clone());
+            }
+            let scheme = if !line.secure && options.url.scheme() == "http" {
+                "http"
+            } else {
+                "https"
+            };
+            let Ok(mut url) = url::Url::parse(&format!("{scheme}://{}{}", line.host, line.path))
+            else {
+                continue;
+            };
+            if Some(line.host.as_str()) == options.url.host_str() {
+                let _ = url.set_port(options.url.port());
+            }
+            servo
+                .site_data_manager()
+                .set_cookie_for_url(url, builder.build(), None);
+            set += 1;
+        }
+        signed_in_state.push(format!("{set} cookies"));
+    }
+    if let Some(items) = &storage_items {
+        let mut set = 0;
+        for item in items {
+            let Ok(origin) = url::Url::parse(&item.origin) else {
+                eprintln!("servo-cli: localStorage file: an origin is not a URL");
+                std::process::exit(2);
+            };
+            if servo.site_data_manager().set_local_storage_item(
+                webview.id(),
+                origin,
+                item.key.clone(),
+                item.value.clone(),
+            ) {
+                set += 1;
+            }
+        }
+        signed_in_state.push(format!("{set} of {} localStorage items", items.len()));
+    }
+    webview.load(options.url.clone());
+    let on_page = || {
+        webview.url().is_some_and(|url| url.scheme() != "about")
+            && webview.load_status() == LoadStatus::Complete
+    };
 
     // Page time: virtual, or real time since start.
     let page_now = || {
@@ -228,7 +330,7 @@ fn main() {
         if Instant::now() >= deadline {
             break End::Timeout;
         }
-        if webview.load_status() != LoadStatus::Complete {
+        if !on_page() {
             continue;
         }
         let budget_start = *budget_start.get_or_insert_with(page_now);
@@ -249,8 +351,8 @@ fn main() {
             .values()
             .filter(|request| !request.stream && !lingering.contains(&request.url))
             .count();
-        if report.async_operations > 0 &&
-            report
+        if report.async_operations > 0
+            && report
                 .async_operations_changed
                 .is_some_and(|changed| changed.elapsed() >= options.linger)
         {
@@ -320,7 +422,11 @@ fn main() {
                 // Nor past the point where the text will have settled, so that a
                 // page whose text stopped changing ends there.
                 let settle_point = watch.changed_at + options.settle;
-                let next = if settle_point > now { next.min(settle_point) } else { next };
+                let next = if settle_point > now {
+                    next.min(settle_point)
+                } else {
+                    next
+                };
                 virtual_time::advance_to(next);
             }
             continue;
@@ -351,7 +457,7 @@ fn main() {
     ) {
         Some(JSValue::String(text)) => text,
         other => {
-            eprintln!("servo-md: could not read page text: {other:?}");
+            eprintln!("servo-cli: could not read page text: {other:?}");
             std::process::exit(1);
         },
     };
@@ -367,6 +473,16 @@ fn main() {
         )
     });
     println!("{text}");
+
+    // Did the page send us to a sign-in page?
+    let last_url = webview.url();
+    let login_required = last_url
+        .as_ref()
+        .is_some_and(|last| auth::login_required(&options.url, last, &options.login_patterns));
+    let last_url_shown = last_url
+        .as_ref()
+        .map(auth::without_query)
+        .unwrap_or_default();
 
     // What was left, and what went wrong.
     let snapshot = virtual_time::snapshot();
@@ -403,12 +519,16 @@ fn main() {
     };
 
     eprintln!(
-        "servo-md: ended {} after {virtual_ms} ms of page time ({}), {real_ms} ms real",
+        "servo-cli: ended {} after {virtual_ms} ms of page time ({}), {real_ms} ms real",
         end.name(),
-        if options.virtual_time { "virtual" } else { "real" },
+        if options.virtual_time {
+            "virtual"
+        } else {
+            "real"
+        },
     );
     if !deterministic {
-        eprintln!("servo-md: no determinism guarantee for this run");
+        eprintln!("servo-cli: no determinism guarantee for this run");
     }
     let left = [
         (!pending_requests.is_empty())
@@ -422,33 +542,47 @@ fn main() {
             .then(|| format!("IndexedDB operations: {}", report.async_operations)),
     ];
     for line in left.iter().flatten() {
-        eprintln!("servo-md: still pending: {line}");
+        eprintln!("servo-cli: still pending: {line}");
     }
     for url in &lingering {
-        eprintln!("servo-md: not waited for (no answer in time): {url}");
+        eprintln!("servo-cli: not waited for (no answer in time): {url}");
     }
     for used in &report.uses {
-        eprintln!("servo-md: the page uses {used}; its work may continue after this read");
+        eprintln!("servo-cli: the page uses {used}; its work may continue after this read");
     }
     for (kind, detail) in &report.problems {
-        eprintln!("servo-md: problem: {kind}: {detail}");
+        eprintln!("servo-cli: problem: {kind}: {detail}");
     }
     for note in &notes {
-        eprintln!("servo-md: note: {note}");
+        eprintln!("servo-cli: note: {note}");
+    }
+    if !signed_in_state.is_empty() {
+        eprintln!(
+            "servo-cli: signed-in state loaded: {}",
+            signed_in_state.join(", ")
+        );
+    }
+    if login_required {
+        eprintln!(
+            "servo-cli: login required: the page ended at the sign-in page {last_url_shown}; \
+             sign in in your browser and export fresh cookies or localStorage"
+        );
     }
     if wait_missing {
         eprintln!(
-            "servo-md: {} never appeared",
+            "servo-cli: {} never appeared",
             options.wait.as_deref().unwrap_or_default()
         );
     }
 
     let json = format!(
-        "{{\"end\":{},\"ok\":{ok},\"deterministic\":{deterministic},\"virtual_time\":{},\
+        "{{\"end\":{},\"ok\":{ok},\"login_required\":{login_required},\"last_url\":{},\
+         \"deterministic\":{deterministic},\"virtual_time\":{},\
          \"page_ms\":{virtual_ms},\"real_ms\":{real_ms},\"pending\":{{\"requests\":{},\
          \"streams\":{},\"timers\":{},\"animation_frames\":{},\"async_operations\":{}}},\
          \"lingering\":{},\"problems\":[{}],\"uses\":{},\"notes\":{}}}",
         js_quote(end.name()),
+        js_quote(&last_url_shown),
         options.virtual_time,
         json_list(&pending_requests),
         json_list(&streams),
@@ -469,9 +603,11 @@ fn main() {
         json_list(&report.uses),
         json_list(&notes),
     );
-    eprintln!("servo-md-report {json}");
+    eprintln!("servo-cli-report {json}");
 
-    let code = if wait_missing {
+    let code = if login_required {
+        EXIT_LOGIN_REQUIRED
+    } else if wait_missing {
         3
     } else if !ok {
         6

@@ -299,6 +299,20 @@ impl SiteDataManager {
             .cookies_for_url_async(id, url.into(), source);
     }
 
+    /// Sets one `localStorage` item for the origin of `url`, in the normal (not private)
+    /// storage, before a page reads it. Returns false if it was refused (over quota).
+    pub fn set_local_storage_item(
+        &self,
+        webview_id: servo_base::id::WebViewId,
+        url: Url,
+        key: String,
+        value: String,
+    ) -> bool {
+        let origin = ServoUrl::from_url(url).origin();
+        self.public_storage_threads
+            .set_local_storage_item(webview_id, origin, key, value)
+    }
+
     /// Sets a cookie for the domain associated with the given [`Url`].
     ///
     /// An optional callback is provided for async operation.

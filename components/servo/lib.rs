@@ -66,6 +66,7 @@ mod webview_delegate;
 // These are Servo's public exports. Everything (apart from a couple exceptions below)
 // should be exported at the root. See <https://github.com/servo/servo/issues/18475>.
 pub use accesskit;
+pub use cookie::Cookie;
 pub use embedder_traits::user_contents::UserScript;
 pub use embedder_traits::{submit_resource_reader, *};
 pub use image::RgbaImage;
@@ -93,7 +94,7 @@ pub use profile_traits;
 pub use resources;
 pub use servo_base::generic_channel::GenericSender;
 pub use servo_base::id::WebViewId;
-/// Idle reporting and a virtual page clock, for embedders that read pages (`servo-md`).
+/// Idle reporting and a virtual page clock, for embedders that read pages (`servo-cli`).
 pub use servo_base::virtual_time;
 pub use servo_config::opts::{DiagnosticsLogging, DiagnosticsLoggingOption, Opts, OutputOptions};
 pub use servo_config::prefs::{PrefValue, Preferences, UserAgentPlatform};

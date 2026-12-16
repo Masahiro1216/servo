@@ -1,7 +1,7 @@
-# React fixtures for servo-md
+# React fixtures for servo-cli
 
 React pages that each exercise one way a React app gets its content on
-screen, plus a runner that checks servo-md prints the finished content
+screen, plus a runner that checks servo-cli prints the finished content
 (and never a loading state) without page-specific `--wait` hints.
 
 | Case | What it covers |
@@ -20,7 +20,7 @@ screen, plus a runner that checks servo-md prints the finished content
 | storage | view depends on localStorage / cookie |
 
 ```bash
-node run.mjs              # check target/release/servo-md
+node run.mjs              # check target/release/servo-cli
 node run.mjs --chrome     # check the expectations themselves against Chrome
 ONLY=lazy node run.mjs    # one case
 ```

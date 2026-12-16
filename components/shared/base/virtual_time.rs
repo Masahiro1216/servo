@@ -7,7 +7,7 @@
 //! Everything here is off unless an embedder calls [`enable_monitoring`] (idle and problem
 //! reporting) or [`enable_virtual_time`] (a page clock that only moves when the embedder
 //! advances it). Both are process-wide: they assume one page per process, which is how
-//! `servo-md` runs.
+//! `servo-cli` runs.
 //!
 //! The virtual clock only applies on threads that called [`mark_page_thread`] (the
 //! window event loops). Workers, the network stack, and the renderer keep reading real

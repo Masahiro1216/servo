@@ -8470,6 +8470,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "servo-cli"
+version = "0.9.0"
+dependencies = [
+ "dpi",
+ "rustls",
+ "servo",
+ "url",
+]
+
+[[package]]
 name = "servo-config"
 version = "0.9.0"
 dependencies = [
@@ -8955,16 +8965,6 @@ dependencies = [
  "webrender",
  "webrender_api",
  "wr_malloc_size_of",
-]
-
-[[package]]
-name = "servo-md"
-version = "0.9.0"
-dependencies = [
- "dpi",
- "rustls",
- "servo",
- "url",
 ]
 
 [[package]]

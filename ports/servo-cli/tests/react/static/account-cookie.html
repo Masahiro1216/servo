@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="UTF-8"><title>Account (cookie)</title></head>
+<body>
+<p id="out">Loading account...</p>
+<script>
+// Signed in by a session cookie. Without it, the app sends the reader to the
+// sign-in page, as SPAs do.
+fetch('/api/me').then(function (r) {
+  if (r.status === 401) { location.replace('/static/login.html'); return; }
+  return r.json().then(function (me) {
+    document.getElementById('out').textContent = 'Account page for ' + me.name +
+      (me.httpOnlySent ? ', http-only cookie sent' : '') + (me.stale ? ', stale cookie sent' : '');
+  });
+});
+</script>
+</body>
+</html>

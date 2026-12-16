@@ -1,9 +1,9 @@
-// React fixture tests for servo-md (no dependencies).
+// React fixture tests for servo-cli (no dependencies).
 //
-//   node run.mjs [path/to/servo-md]   check servo-md (default: target/release/servo-md)
+//   node run.mjs [path/to/servo-cli]   check servo-cli (default: target/release/servo-cli)
 //   node run.mjs --chrome             check the same expectations against Chrome,
 //                                     to validate the tests themselves
-//   node run.mjs --no-virtual-time    pass --no-virtual-time to servo-md
+//   node run.mjs --no-virtual-time    pass --no-virtual-time to servo-cli
 //   ONLY=<case> node run.mjs ...      run cases whose name starts with <case>
 //   REPEAT=<n> node run.mjs ...       run each case n times; every run must pass and
 //                                     print the same text and end state
@@ -11,13 +11,13 @@
 //   JITTER=<ms> node run.mjs ...      the server delays each /api answer by a random
 //                                     0..ms extra; output must not change
 //
-// servo-md is run with no --wait: reading a page correctly without
+// servo-cli is run with no --wait: reading a page correctly without
 // page-specific hints is the point. Each case lists text that must appear,
 // text that must not (loading states), exact counts where duplication
 // would be a bug, the expected exit code, and checks on the report that
-// servo-md writes as the last stderr line ("servo-md-report {json}").
+// servo-cli writes as the last stderr line ("servo-cli-report {json}").
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { cpus, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -33,7 +33,9 @@ const cases = [
   { name: 'lazy', path: '/lazy/', has: ['Lazy heading', 'Lazy panel heading', 'Lazy panel content from a separate chunk.'], not: ['Loading panel...'] },
   { name: 'router-home', path: '/router/', has: ['Router heading', 'Router home', 'First article link'] },
   { name: 'router-deep-link', path: '/router/articles/2', has: ['Article 2 title', 'Body of article 2.'], not: ['Loading article...'] },
-  { name: 'router-redirect', path: '/router/private', has: ['Please sign in to continue'] },
+  // The app sends a signed-out reader to its sign-in page: reported as login required.
+  { name: 'router-redirect', path: '/router/private', has: ['Please sign in to continue'], exit: 7,
+    report: (r) => (r.last_url || '').endsWith('/router/login') ? [] : [`last_url is ${r.last_url}`] },
   { name: 'portal', path: '/portal/', has: ['Portal heading', 'Dialog content rendered through a portal.'] },
   { name: 'transition', path: '/transition/',
     has: ['Transition heading', 'Deferred list for updated', 'Transition result committed'],
@@ -75,7 +77,7 @@ const cases = [
   { name: 'hang', path: '/static/hang.html', has: ['Hang page ready'], maxSeconds: 15, skipChrome: true,
     report: (r) => [...(r.deterministic === false ? [] : ['deterministic should be false']),
       ...((r.lingering || []).some((u) => u.includes('/api/hang')) ? [] : ['/api/hang not listed as lingering'])] },
-  // Work that never ends must not keep servo-md running.
+  // Work that never ends must not keep servo-cli running.
   { name: 'timeout-chain', path: '/static/timeout-chain.html', has: ['Timeout chain started'], maxSeconds: 10, end: ['stable'] },
   { name: 'message-pingpong', path: '/static/message-pingpong.html', has: ['Ping-pong started'], maxSeconds: 10, end: ['stable'] },
   // A loop that spins until performance.now() moves 300 ms. Chrome's virtual
@@ -86,7 +88,50 @@ const cases = [
   { name: 'polling', path: '/static/polling.html', has: ['Polling page', 'Polls done'], exit: 4, maxSeconds: 15,
     report: (r) => (r.notes || []).some((n) => n.startsWith('poll-cap') && n.includes('/api/items')) ? [] : ['no poll-cap note'],
     skipChrome: true },
+
+  // Signed-in state. The cookie file and localStorage file are written for each run
+  // (see signedInFiles) with made-up test values; servo-cli must never print them.
+  { name: 'auth-cookie', path: '/static/account-cookie.html', args: (f) => ['--cookies', f.cookies],
+    has: ['Account page for Fixture User', 'http-only cookie sent'], not: ['stale cookie sent', 'Sign in to continue'],
+    report: (r) => r.login_required === false ? [] : ['login_required should be false'], skipChrome: true },
+  { name: 'auth-cookie-missing', path: '/static/account-cookie.html', exit: 7, has: ['Sign in to continue'],
+    report: (r) => r.login_required === true ? [] : ['login_required should be true'], skipChrome: true },
+  { name: 'auth-token', path: '/static/account-token.html', args: (f) => ['--local-storage', f.storage],
+    has: ['Token account page for Fixture User'], skipChrome: true },
+  { name: 'auth-token-missing', path: '/static/account-token.html', exit: 7, has: ['Sign in to continue'],
+    skipChrome: true },
+  { name: 'auth-server-redirect', path: '/private/', args: (f) => ['--cookies', f.cookies],
+    has: ['Private page for Fixture User'], skipChrome: true },
+  { name: 'auth-server-redirect-missing', path: '/private/', exit: 7, has: ['Sign in to continue'],
+    report: (r) => (r.last_url || '').includes('?') ? ['last_url must not include the query'] : [], skipChrome: true },
+  // A sign-in page whose URL has no sign-in word: only --login-pattern catches it.
+  { name: 'auth-pattern-unknown', path: '/static/gate-redirect.html', has: ['Please identify yourself'], skipChrome: true },
+  { name: 'auth-pattern', path: '/static/gate-redirect.html', args: () => ['--login-pattern', '/static/gate.html'],
+    exit: 7, skipChrome: true },
 ];
+
+// Made-up test values, also known to server.mjs.
+const TEST_SESSION = 'fixture-session-value';
+const TEST_TOKEN = 'fixture-token-value';
+const SECRETS = [TEST_SESSION, TEST_TOKEN];
+
+// Write a Netscape cookie file and a localStorage file for the test server.
+function signedInFiles(port) {
+  const dir = mkdtempSync(join(tmpdir(), 'servo-cli-auth-'));
+  const cookies = join(dir, 'cookies.txt');
+  const expired = Math.floor(Date.now() / 1000) - 3600;
+  const later = Math.floor(Date.now() / 1000) + 3600;
+  writeFileSync(cookies, [
+    '# Netscape HTTP Cookie File',
+    `127.0.0.1\tFALSE\t/\tFALSE\t${later}\ttest_session\t${TEST_SESSION}`,
+    `#HttpOnly_127.0.0.1\tFALSE\t/\tFALSE\t0\thttp_only_cookie\tyes`,
+    `127.0.0.1\tFALSE\t/\tFALSE\t${expired}\texpired_cookie\told`,
+    '',
+  ].join('\n'));
+  const storage = join(dir, 'local-storage.json');
+  writeFileSync(storage, JSON.stringify({ [`http://127.0.0.1:${port}`]: { fixture_token: TEST_TOKEN, other: 'x "quoted" \u00e9' } }));
+  return { cookies, storage };
+}
 
 function hasProblem(r, kind, needle) {
   return (r.problems || []).some((p) => p.kind === kind && p.detail.includes(needle)) ? [] : [`no ${kind} problem for ${needle}`];
@@ -98,7 +143,7 @@ const chromeMode = args.includes('--chrome');
 const noVirtualTime = args.includes('--no-virtual-time');
 const repeat = Number(process.env.REPEAT || 1);
 const bin = args.find((a) => !a.startsWith('--')) ||
-  join(import.meta.dirname, '../../../../target/release/servo-md');
+  join(import.meta.dirname, '../../../../target/release/servo-cli');
 
 function startServer() {
   return new Promise((resolve) => {
@@ -123,14 +168,14 @@ function readWithChrome(url) {
   return { text, code: r.status, stderr: '' };
 }
 
-function readWithServoMd(url) {
-  const r = spawnSync(bin, [url, '--timeout', '20', ...(noVirtualTime ? ['--no-virtual-time'] : [])],
+function readWithServoMd(url, extra = []) {
+  const r = spawnSync(bin, [url, '--timeout', '20', ...(noVirtualTime ? ['--no-virtual-time'] : []), ...extra],
     { encoding: 'utf8', timeout: 60000 });
   const lines = (r.stderr || '').trim().split('\n');
-  const last = lines.findLast((l) => l.startsWith('servo-md-report ')) || '';
+  const last = lines.findLast((l) => l.startsWith('servo-cli-report ')) || '';
   let report = null;
-  try { report = JSON.parse(last.slice('servo-md-report '.length)); } catch {}
-  return { text: r.stdout || '', code: r.status, report, stderr: lines.filter((l) => !l.startsWith('servo-md-report ')).slice(-2).join(' | ') };
+  try { report = JSON.parse(last.slice('servo-cli-report '.length)); } catch {}
+  return { text: r.stdout || '', code: r.status, report, fullStderr: r.stderr || '', stderr: lines.filter((l) => !l.startsWith('servo-cli-report ')).slice(-2).join(' | ') };
 }
 
 // STRESS=1: one busy process per core for the whole run.
@@ -140,6 +185,7 @@ const hogs = process.env.STRESS
 
 const norm = (t) => t.replace(/\s+/g, ' ');
 const { proc, port } = await startServer();
+const files = signedInFiles(port);
 let failed = 0;
 for (const c of cases.filter((c) => !process.env.ONLY || c.name.startsWith(process.env.ONLY))) {
   if (chromeMode && c.skipChrome) {
@@ -152,7 +198,7 @@ for (const c of cases.filter((c) => !process.env.ONLY || c.name.startsWith(proce
   for (let i = 0; i < repeat; i++) {
     const t0 = performance.now();
     const url = `http://127.0.0.1:${port}${c.path}`;
-    const r = chromeMode ? readWithChrome(url) : readWithServoMd(url);
+    const r = chromeMode ? readWithChrome(url) : readWithServoMd(url, c.args ? c.args(files) : []);
     const secs = (performance.now() - t0) / 1000;
     worst = Math.max(worst, secs);
     const text = norm(r.text);
@@ -160,12 +206,13 @@ for (const c of cases.filter((c) => !process.env.ONLY || c.name.startsWith(proce
     if (!chromeMode) {
       const want = c.exit ?? 0;
       if (r.code !== want) problems.push(`exit ${r.code}, expected ${want} (${r.stderr})`);
-      if (!r.report) problems.push('no servo-md-report line');
+      if (!r.report) problems.push('no servo-cli-report line');
       else {
         if (c.end && !c.end.includes(r.report.end)) problems.push(`ended "${r.report.end}", expected ${c.end.join('/')}`);
         if (c.report) problems.push(...c.report(r.report));
       }
       if (c.maxSeconds && secs > c.maxSeconds) problems.push(`took ${secs.toFixed(1)}s > ${c.maxSeconds}s`);
+      for (const secret of SECRETS) if (r.fullStderr.includes(secret)) problems.push('a test secret appears in stderr');
     }
     for (const s of c.has || []) if (!text.includes(s)) problems.push(`missing "${s}"`);
     for (const s of c.not || []) if (text.includes(s)) problems.push(`still shows "${s}"`);

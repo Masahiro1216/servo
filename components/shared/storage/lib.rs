@@ -5,6 +5,7 @@
 use malloc_size_of::malloc_size_of_is_0;
 use serde::{Deserialize, Serialize};
 use servo_base::generic_channel::{self, GenericCallback, GenericSend, GenericSender, SendResult};
+use servo_base::id::WebViewId;
 use servo_url::ImmutableOrigin;
 
 use crate::cache_storage::CacheStorageThreadMessage;
@@ -83,6 +84,28 @@ impl StorageThreads {
             .web_storage_thread
             .send(WebStorageThreadMsg::ListOrigins(sender, storage_type));
         receiver.recv().unwrap()
+    }
+
+    /// Set one `localStorage` item for `origin`, as if the page had set it. Returns
+    /// false if it was refused (over quota). `webview_id` is only used for
+    /// `sessionStorage`, which this does not touch.
+    pub fn set_local_storage_item(
+        &self,
+        webview_id: WebViewId,
+        origin: ImmutableOrigin,
+        key: String,
+        value: String,
+    ) -> bool {
+        let (sender, receiver) = generic_channel::channel().unwrap();
+        let _ = self.web_storage_thread.send(WebStorageThreadMsg::SetItem(
+            sender,
+            WebStorageType::Local,
+            webview_id,
+            origin,
+            key,
+            value,
+        ));
+        matches!(receiver.recv(), Ok(Ok(_)))
     }
 
     pub fn clear_webstorage_for_sites(&self, storage_type: WebStorageType, sites: &[&str]) {

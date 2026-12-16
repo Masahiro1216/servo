@@ -1,5 +1,5 @@
 [package]
-name = "servo-md"
+name = "servo-cli"
 version.workspace = true
 authors.workspace = true
 license.workspace = true
@@ -10,7 +10,7 @@ repository.workspace = true
 description = "Headless CLI: open a page (including SPAs) with Servo and print its rendered text for agents"
 
 [[bin]]
-name = "servo-md"
+name = "servo-cli"
 path = "main.rs"
 bench = false
 

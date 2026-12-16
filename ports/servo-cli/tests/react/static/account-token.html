@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="UTF-8"><title>Account (token)</title></head>
+<body>
+<p id="out">Loading account...</p>
+<script>
+// Signed in by a token in localStorage. Without it, the app's router switches
+// to the sign-in view without reloading.
+var token = localStorage.getItem('fixture_token');
+if (!token) {
+  history.replaceState(null, '', '/app/sign-in');
+  document.getElementById('out').textContent = 'Sign in to continue';
+} else {
+  fetch('/api/me-token', { headers: { Authorization: 'Token ' + token } })
+    .then(function (r) { return r.json(); })
+    .then(function (me) { document.getElementById('out').textContent = 'Token account page for ' + me.name; });
+}
+</script>
+</body>
+</html>
