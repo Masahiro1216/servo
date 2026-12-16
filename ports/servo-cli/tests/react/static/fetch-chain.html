@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="UTF-8"><title>Fetch chain</title></head>
+<body>
+<ol id="out"></ol>
+<script>
+// Each answer starts the next request: between two of them, no request is in
+// flight for a moment. The page is done only after the last one.
+var steps = 6;
+var params = new URLSearchParams(location.search);
+var delay = params.get('delay') || 0;
+var work = Number(params.get('work') || 0);
+function step(n) {
+  if (n > steps) {
+    var done = document.createElement('p');
+    done.textContent = 'Chain finished';
+    document.body.appendChild(done);
+    return;
+  }
+  fetch('/api/articles/' + n + '?ms=' + delay).then(function (r) { return r.json(); }).then(function (a) {
+    // Work on the answer for a while before asking for the next one: the thread
+    // is busy, and no request is in flight.
+    for (var i = 0, x = 0; i < work; i++) x += i % 7;
+    var li = document.createElement('li');
+    li.textContent = 'Step ' + n + ' loaded';
+    document.getElementById('out').appendChild(li);
+    step(n + 1);
+  });
+}
+step(1);
+</script>
+</body>
+</html>

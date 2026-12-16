@@ -89,6 +89,13 @@ const cases = [
     report: (r) => (r.notes || []).some((n) => n.startsWith('poll-cap') && n.includes('/api/items')) ? [] : ['no poll-cap note'],
     skipChrome: true },
 
+  // Each answer starts the next request (run with REPEAT=100 STRESS=1).
+  { name: 'fetch-chain', path: '/static/fetch-chain.html', has: ['Step 1 loaded', 'Step 6 loaded', 'Chain finished'],
+    end: 'complete' },
+  // The same, with the gap between checking the threads and the requests widened.
+  { name: 'fetch-chain-slow-check', path: '/static/fetch-chain.html?delay=40&work=30000000', env: { SERVO_CLI_TEST_SLOW_CHECK_MS: '30' },
+    has: ['Step 1 loaded', 'Step 6 loaded', 'Chain finished'], end: 'complete', skipChrome: true },
+
   // One-shot timers within the budget are waited for, even with an interval running.
   { name: 'oneshot-later', path: '/static/oneshot-later.html', has: ['Page shell', 'Part at 3 seconds', 'Part at 5 seconds'],
     end: 'stable', skipChrome: true },
@@ -208,9 +215,9 @@ function readWithChrome(url) {
   return { text, code: r.status, stderr: '' };
 }
 
-function readWithServoMd(url, extra = []) {
+function readWithServoMd(url, extra = [], env = {}) {
   const r = spawnSync(bin, [url, '--timeout', '20', ...(noVirtualTime ? ['--no-virtual-time'] : []), ...extra],
-    { encoding: 'utf8', timeout: 60000 });
+    { encoding: 'utf8', timeout: 60000, env: { ...process.env, ...env } });
   const lines = (r.stderr || '').trim().split('\n');
   const last = lines.findLast((l) => l.startsWith('servo-cli-report ')) || '';
   let report = null;
@@ -238,7 +245,7 @@ for (const c of cases.filter((c) => !process.env.ONLY || c.name.startsWith(proce
   for (let i = 0; i < repeat; i++) {
     const t0 = performance.now();
     const url = `http://127.0.0.1:${port}${c.path}`;
-    const r = chromeMode ? readWithChrome(url) : readWithServoMd(url, c.args ? c.args(files) : []);
+    const r = chromeMode ? readWithChrome(url) : readWithServoMd(url, c.args ? c.args(files) : [], c.env);
     const secs = (performance.now() - t0) / 1000;
     worst = Math.max(worst, secs);
     const text = norm(r.text);

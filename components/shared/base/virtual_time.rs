@@ -435,6 +435,18 @@ pub struct Snapshot {
     pub animation_frames: bool,
     /// The earliest one-shot timer of any page thread (see [`ThreadState::next_one_shot`]).
     pub next_one_shot: Option<Instant>,
+    /// Sum of the threads' generations. Every wake-up and every sleep adds one, so
+    /// if it is the same in two snapshots (with the same threads), no page thread
+    /// ran in between.
+    pub generation: u64,
+}
+
+/// A [`Snapshot`] and a [`Report`] taken together: the requests are read while every
+/// page thread's state is held still, so the two agree.
+#[derive(Clone, Debug, Default)]
+pub struct Observation {
+    pub snapshot: Snapshot,
+    pub report: Report,
 }
 
 /// Check whether all page threads are idle.
@@ -448,6 +460,15 @@ pub struct Snapshot {
 /// IndexedDB) is counted separately by the side that asked for it, until the answer
 /// has been handled.
 pub fn snapshot() -> Snapshot {
+    observe().snapshot
+}
+
+/// Check the page threads and the work they wait for, as one consistent look (see
+/// [`snapshot`]). A page's own requests are started and finished by its page thread
+/// while it is marked busy, so with every thread's state held, those entries agree
+/// with the states. (Requests of workers are not: pages that use workers are
+/// reported as such, and the run as not deterministic.)
+pub fn observe() -> Observation {
     let threads = live_threads();
     let guards: Vec<_> = threads
         .iter()
@@ -457,15 +478,18 @@ pub fn snapshot() -> Snapshot {
         .iter()
         .all(|thread| thread.wake.is_empty() && !(thread.has_queued)());
     let states: Vec<ThreadState> = guards.iter().map(|state| (**state).clone()).collect();
+    let report = report();
     drop(guards);
     let quiet = !threads.is_empty() && queues_empty && states.iter().all(|state| state.idle);
     let after = states;
-    Snapshot {
+    let snapshot = Snapshot {
         quiet,
         next_timer: after.iter().filter_map(|state| state.next_timer).min(),
         timers: after.iter().map(|state| state.timers).sum(),
         animation_frames: after.iter().any(|state| state.animation_frames),
         next_one_shot: after.iter().filter_map(|state| state.next_one_shot).min(),
+        generation: after.iter().map(|state| state.generation).sum(),
         threads: after,
-    }
+    };
+    Observation { snapshot, report }
 }

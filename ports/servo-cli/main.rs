@@ -343,8 +343,9 @@ fn main() {
         }
         let budget_start = *budget_start.get_or_insert_with(page_now);
 
-        let snapshot = virtual_time::snapshot();
-        let report = virtual_time::report();
+        // One consistent look at the threads and the work they wait for.
+        let virtual_time::Observation { snapshot, report } = virtual_time::observe();
+        slow_check_for_tests();
         let now = page_now();
         // A one-shot timer due within the budget: the page will change then, so it is
         // not stable yet. Intervals and chains of timeouts do not count.
@@ -378,6 +379,14 @@ fn main() {
         }
         let waiting_async = report.async_operations > 0 && !lingering_async;
         let waiting = waiting_requests > 0 || waiting_async;
+        // The same test for a later look, without updating what was dropped.
+        let still_waiting = |report: &virtual_time::Report| {
+            report
+                .requests
+                .values()
+                .any(|request| !request.stream && !lingering.contains(&request.url)) ||
+                (report.async_operations > 0 && !lingering_async)
+        };
 
         // Runaway polling: stop at the cap.
         if let Some((url, count)) = report
@@ -412,11 +421,37 @@ fn main() {
             let due_for_sample = watch
                 .sampled_at
                 .is_none_or(|at| now.saturating_sub(at) >= Duration::from_millis(100));
-            if nothing_scheduled || due_for_sample {
+            if due_for_sample && !nothing_scheduled {
                 watch.sample(&servo, &webview, now, deadline);
             }
-            if nothing_scheduled && wait_found() {
-                break End::Complete;
+            if nothing_scheduled {
+                // Reading the text wakes the page thread once (one wake-up and one
+                // sleep). If anything else ran since the look above, it is not done:
+                // look again.
+                let threads = snapshot.threads.len();
+                let generation = snapshot.generation;
+                watch.sample(&servo, &webview, now, deadline);
+                // The answer can arrive just before the thread goes back to sleep.
+                let mut after = virtual_time::observe();
+                let settle_by = Instant::now() + Duration::from_millis(50);
+                while !after.snapshot.quiet &&
+                    after.snapshot.generation < generation + 2 &&
+                    Instant::now() < settle_by
+                {
+                    servo.spin_event_loop();
+                    std::thread::sleep(Duration::from_millis(1));
+                    after = virtual_time::observe();
+                }
+                let unchanged = after.snapshot.quiet &&
+                    after.snapshot.threads.len() == threads &&
+                    after.snapshot.generation == generation + 2 &&
+                    after.snapshot.timers == 0 &&
+                    !after.snapshot.animation_frames &&
+                    !still_waiting(&after.report);
+                if unchanged && wait_found() {
+                    break End::Complete;
+                }
+                continue;
             }
             if !nothing_scheduled &&
                 !one_shot_pending &&
@@ -689,6 +724,21 @@ fn main() {
         }
     };
     std::process::exit(code);
+}
+
+/// Tests only: `SERVO_CLI_TEST_SLOW_CHECK_MS` sleeps right after the page threads
+/// were checked, to widen the gap a race would need.
+fn slow_check_for_tests() {
+    static DELAY: std::sync::OnceLock<Option<Duration>> = std::sync::OnceLock::new();
+    let delay = DELAY.get_or_init(|| {
+        std::env::var("SERVO_CLI_TEST_SLOW_CHECK_MS")
+            .ok()
+            .and_then(|ms| ms.parse().ok())
+            .map(Duration::from_millis)
+    });
+    if let Some(delay) = delay {
+        std::thread::sleep(*delay);
+    }
 }
 
 fn json_list(items: &[String]) -> String {
