@@ -310,10 +310,17 @@ fn main() {
             }
             if options.virtual_time {
                 // Only time is left: move the clock to the next timer.
+                // Never past the end of the budget: a timer set a day ahead is not
+                // something a reader would wait for.
                 let next = snapshot
                     .next_timer
                     .filter(|next| *next > now)
-                    .unwrap_or(now + Duration::from_millis(4));
+                    .unwrap_or(now + Duration::from_millis(4))
+                    .min(budget_start + options.budget);
+                // Nor past the point where the text will have settled, so that a
+                // page whose text stopped changing ends there.
+                let settle_point = watch.changed_at + options.settle;
+                let next = if settle_point > now { next.min(settle_point) } else { next };
                 virtual_time::advance_to(next);
             }
             continue;
