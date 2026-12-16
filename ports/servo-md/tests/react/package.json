@@ -1,0 +1,18 @@
+{
+  "name": "servo-md-react-fixtures",
+  "private": true,
+  "type": "module",
+  "description": "React pages used to test servo-md. Built output (dist/) is committed so tests need no npm.",
+  "scripts": {
+    "build": "vite build && node prerender.mjs"
+  },
+  "dependencies": {
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-router-dom": "7.18.7"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "6.3.1",
+    "vite": "8.4.4"
+  }
+}

@@ -1,0 +1,1 @@
+import{t as e}from"./jsx-runtime-DFwK2T53.js";var t=e();function n(){return(0,t.jsxs)(`section`,{children:[(0,t.jsx)(`h2`,{children:`Lazy panel heading`}),(0,t.jsx)(`p`,{children:`Lazy panel content from a separate chunk.`})]})}export{n as default};
