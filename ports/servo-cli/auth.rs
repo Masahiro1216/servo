@@ -235,19 +235,8 @@ impl Json {
     }
 }
 
-/// Words in a URL that mean "this is a sign-in page".
-const LOGIN_WORDS: &[&str] = &[
-    "login", "log-in", "signin", "sign-in", "sign_in", "sso", "auth",
-];
-
 fn looks_like_login(url: &url::Url) -> bool {
-    let text = format!("{}{}", url.host_str().unwrap_or_default(), url.path()).to_ascii_lowercase();
-    text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
-        .any(|part| {
-            LOGIN_WORDS
-                .iter()
-                .any(|word| part == *word || part.starts_with(&format!("{word}-")))
-        })
+    crate::login::looks_like_login(url.host_str().unwrap_or_default(), url.path())
 }
 
 /// Whether the page ended on a sign-in page instead of the page asked for: its final

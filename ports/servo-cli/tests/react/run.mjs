@@ -175,6 +175,10 @@ const cases = [
     has: ['Private page for Fixture User'], skipChrome: true },
   { name: 'auth-server-redirect-missing', path: '/private/', exit: 7, empty: true,
     report: (r) => (r.last_url || '').includes('?') ? ['last_url must not include the query'] : [], skipChrome: true },
+  // Sign-in pages found by their URL, and an article that only mentions a sign-in word.
+  { name: 'auth-detect-loginpage', path: '/static/go-to.html#/static/LoginPage.html', exit: 7, empty: true, skipChrome: true },
+  { name: 'auth-detect-article', path: '/static/go-to.html#/static/auth-best-practices.html', exit: 0,
+    has: ['An article about authentication'], skipChrome: true },
   // A sign-in page whose URL has no sign-in word: only --login-pattern catches it.
   { name: 'auth-pattern-unknown', path: '/static/gate-redirect.html', has: ['Please identify yourself'], skipChrome: true },
   { name: 'auth-pattern', path: '/static/gate-redirect.html', args: () => ['--login-pattern', '/static/gate.html'],

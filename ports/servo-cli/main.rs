@@ -10,6 +10,7 @@
 //! same order, the page is read at the same point every time.
 
 mod auth;
+mod login;
 mod redact;
 
 use std::collections::BTreeSet;
