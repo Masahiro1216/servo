@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="UTF-8"><title>Hidden parts</title>
+<style>
+  .collapsed { height: 0; overflow: hidden; }
+  .ghost { visibility: hidden; }
+  .tab[aria-hidden="true"] { display: none; }
+</style>
+</head>
+<body>
+<h1>Visible heading</h1>
+<div role="tablist"><button>Overview</button><button>Specs</button></div>
+<section class="tab" id="overview">Overview tab text</section>
+<section class="tab" id="specs" aria-hidden="true"><h2>Specs tab title</h2><ul><li>Weight 2 kg</li><li>Width 30 cm</li></ul></section>
+<p hidden>Hidden attribute text</p>
+<p class="ghost">Invisible but laid out text</p>
+<div class="accordion"><button>More</button><div class="collapsed">Collapsed accordion text</div></div>
+<details><summary>Details summary</summary>Closed details text</details>
+<div style="display:none"><script>var notText = 'script source';</script><style>.x{}</style>Text next to a script</div>
+<input type="hidden" value="hidden-input-value">
+<p>Visible footer</p>
+</body>
+</html>

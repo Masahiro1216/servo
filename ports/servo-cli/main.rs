@@ -23,7 +23,7 @@ use servo::{
 };
 
 const USAGE: &str = "usage: servo-cli <url> [--wait <selector>] [--timeout <secs>] [--budget <secs>] \
-                     [--no-virtual-time] [--cookies <file>] [--local-storage <file>] \
+                     [--no-virtual-time] [--hidden] [--cookies <file>] [--local-storage <file>] \
                      [--login-pattern <text>]...";
 
 /// Exit code when the page sent us to a sign-in page.
@@ -65,6 +65,8 @@ struct Options {
     local_storage: Option<std::path::PathBuf>,
     /// Text in a URL that marks a sign-in page, besides the built-in guess.
     login_patterns: Vec<String>,
+    /// Also print the text of hidden parts of the page, after the visible text.
+    hidden: bool,
 }
 
 fn parse_options() -> Options {
@@ -82,6 +84,7 @@ fn parse_options() -> Options {
         cookies: None,
         local_storage: None,
         login_patterns: Vec::new(),
+        hidden: false,
     };
     let seconds = |value: Option<&String>| {
         value
@@ -97,6 +100,7 @@ fn parse_options() -> Options {
             "--timeout" => options.timeout = seconds(it.next()),
             "--budget" => options.budget = seconds(it.next()),
             "--no-virtual-time" => options.virtual_time = false,
+            "--hidden" => options.hidden = true,
             "--cookies" => options.cookies = Some(it.next().unwrap_or_else(|| usage()).into()),
             "--local-storage" => {
                 options.local_storage = Some(it.next().unwrap_or_else(|| usage()).into())
@@ -132,6 +136,9 @@ fn eval(servo: &Servo, webview: &WebView, script: &str, deadline: Instant) -> Op
 }
 
 const BODY_TEXT: &str = "document.body ? document.body.innerText : ''";
+
+/// Text the page holds but does not show (`--hidden`).
+const HIDDEN_TEXT: &str = include_str!("hidden.js");
 
 #[derive(Clone, Copy, PartialEq)]
 enum End {
@@ -461,6 +468,22 @@ fn main() {
             std::process::exit(1);
         },
     };
+    let hidden_text = if options.hidden {
+        match eval(
+            &servo,
+            &webview,
+            HIDDEN_TEXT,
+            Instant::now() + Duration::from_secs(10),
+        ) {
+            Some(JSValue::String(hidden)) => Some(hidden),
+            other => {
+                eprintln!("servo-cli: could not read the hidden text: {other:?}");
+                std::process::exit(1);
+            },
+        }
+    } else {
+        None
+    };
     let wait_missing = options.wait.as_ref().is_some_and(|selector| {
         !matches!(
             eval(
@@ -473,6 +496,14 @@ fn main() {
         )
     });
     println!("{text}");
+    if let Some(hidden) = &hidden_text {
+        println!("\n--- hidden content (on the page but not shown) ---");
+        if hidden.is_empty() {
+            println!("(none)");
+        } else {
+            println!("{hidden}");
+        }
+    }
 
     // Did the page send us to a sign-in page?
     let last_url = webview.url();

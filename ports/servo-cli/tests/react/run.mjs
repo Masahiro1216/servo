@@ -89,6 +89,25 @@ const cases = [
     report: (r) => (r.notes || []).some((n) => n.startsWith('poll-cap') && n.includes('/api/items')) ? [] : ['no poll-cap note'],
     skipChrome: true },
 
+  // Hidden parts: left out by default, listed after the visible text with --hidden.
+  { name: 'hidden-default', path: '/static/hidden.html', has: ['Visible heading', 'Overview tab text', 'Visible footer'],
+    not: ['Specs tab title', 'Hidden attribute text', 'Invisible but laid out text', 'hidden content'],
+    skipChrome: true },
+  { name: 'hidden', path: '/static/hidden.html', args: () => ['--hidden'],
+    has: ['Visible heading', 'Visible footer', '--- hidden content', 'Specs tab title', 'Weight 2 kg',
+      'section#specs.tab', 'Hidden attribute text', 'Invisible but laid out text', 'Text next to a script'],
+    not: ['script source', '.x{}', 'hidden-input-value'],
+    custom: (text) => {
+      const [visible, hidden] = text.split('--- hidden content');
+      const problems = [];
+      if (!hidden) return ['no hidden section'];
+      if (visible.includes('Specs tab title')) problems.push('hidden text in the visible part');
+      for (const shown of ['Overview tab text', 'Visible footer', 'Visible heading'])
+        if (hidden.includes(shown)) problems.push(`visible text "${shown}" in the hidden part`);
+      return problems;
+    },
+    skipChrome: true },
+
   // Signed-in state. The cookie file and localStorage file are written for each run
   // (see signedInFiles) with made-up test values; servo-cli must never print them.
   { name: 'auth-cookie', path: '/static/account-cookie.html', args: (f) => ['--cookies', f.cookies],
@@ -216,6 +235,7 @@ for (const c of cases.filter((c) => !process.env.ONLY || c.name.startsWith(proce
     }
     for (const s of c.has || []) if (!text.includes(s)) problems.push(`missing "${s}"`);
     for (const s of c.not || []) if (text.includes(s)) problems.push(`still shows "${s}"`);
+    if (c.custom) problems.push(...c.custom(text));
     for (const [s, n] of Object.entries(c.count || {})) {
       const got = text.split(s).length - 1;
       if (got !== n) problems.push(`"${s}" appears ${got}x, expected ${n}`);
