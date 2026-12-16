@@ -10,6 +10,7 @@
 //! same order, the page is read at the same point every time.
 
 mod auth;
+mod redact;
 
 use std::collections::BTreeSet;
 use std::rc::Rc;
@@ -548,17 +549,37 @@ fn main() {
         // Workers, event streams and WebSockets run on real time.
         report.uses.is_empty() &&
         end != End::Timeout;
-    let pending_requests: Vec<String> = report
-        .requests
-        .values()
-        .filter(|request| !request.stream)
-        .map(|request| request.url.clone())
-        .collect();
-    let streams: Vec<String> = report
-        .requests
-        .values()
-        .filter(|request| request.stream)
-        .map(|request| request.url.clone())
+    // Everything below is printed: URLs lose their query and fragment, which can
+    // carry tokens.
+    let shown = |text: &str| redact::without_url_secrets(text);
+    let shown_list = |items: &mut dyn Iterator<Item = &String>| {
+        items
+            .map(|item| shown(item))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
+    let pending_requests = shown_list(
+        &mut report
+            .requests
+            .values()
+            .filter(|request| !request.stream)
+            .map(|request| &request.url),
+    );
+    let streams = shown_list(
+        &mut report
+            .requests
+            .values()
+            .filter(|request| request.stream)
+            .map(|request| &request.url),
+    );
+    let lingering = shown_list(&mut lingering.iter());
+    let notes: Vec<String> = notes.iter().map(|note| shown(note)).collect();
+    let uses: Vec<String> = report.uses.iter().map(|used| shown(used)).collect();
+    let problems: Vec<(String, String)> = report
+        .problems
+        .iter()
+        .map(|(kind, detail)| (kind.clone(), shown(detail)))
         .collect();
     let ok = report.problems.is_empty();
     let real_ms = started.elapsed().as_millis();
@@ -597,10 +618,10 @@ fn main() {
     for url in &lingering {
         eprintln!("servo-cli: not waited for (no answer in time): {url}");
     }
-    for used in &report.uses {
+    for used in &uses {
         eprintln!("servo-cli: the page uses {used}; its work may continue after this read");
     }
-    for (kind, detail) in &report.problems {
+    for (kind, detail) in &problems {
         eprintln!("servo-cli: problem: {kind}: {detail}");
     }
     for note in &notes {
@@ -639,9 +660,8 @@ fn main() {
         snapshot.timers,
         snapshot.animation_frames,
         report.async_operations,
-        json_list(&lingering.iter().cloned().collect::<Vec<_>>()),
-        report
-            .problems
+        json_list(&lingering),
+        problems
             .iter()
             .map(|(kind, detail)| format!(
                 "{{\"kind\":{},\"detail\":{}}}",
@@ -650,7 +670,7 @@ fn main() {
             ))
             .collect::<Vec<_>>()
             .join(","),
-        json_list(&report.uses),
+        json_list(&uses),
         json_list(&notes),
     );
     eprintln!("servo-cli-report {json}");

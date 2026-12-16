@@ -96,6 +96,20 @@ const cases = [
   { name: 'oneshot-far', path: '/static/oneshot-far.html', has: ['Shown now'], not: ['Shown after a minute'],
     end: 'stable', skipChrome: true },
 
+  // URLs in the report lose their query and fragment, which can carry tokens:
+  // failed requests and scripts, an exception message, and a request never answered.
+  { name: 'url-secrets', path: '/static/url-secrets.html', exit: 6, has: ['Secrets in URLs'], maxSeconds: 15,
+    report: (r) => {
+      const problems = [];
+      const kinds = r.problems.map((p) => p.kind);
+      for (const kind of ['request-failed', 'script-failed', 'exception'])
+        if (!kinds.includes(kind)) problems.push(`no ${kind} problem`);
+      if (!r.lingering.some((u) => u.endsWith('/api/hang'))) problems.push('hang request not reported without its query');
+      if (!r.problems.some((p) => p.detail.includes('/api/data'))) problems.push('exception URL removed entirely');
+      return problems;
+    },
+    stderrNot: ['query-secret', 'frag-secret'], skipChrome: true },
+
   // Hidden parts: left out by default, listed after the visible text with --hidden.
   { name: 'hidden-default', path: '/static/hidden.html', has: ['Visible heading', 'Overview tab text', 'Visible footer'],
     not: ['Specs tab title', 'Hidden attribute text', 'Invisible but laid out text', 'hidden content'],
@@ -239,6 +253,7 @@ for (const c of cases.filter((c) => !process.env.ONLY || c.name.startsWith(proce
       }
       if (c.maxSeconds && secs > c.maxSeconds) problems.push(`took ${secs.toFixed(1)}s > ${c.maxSeconds}s`);
       for (const secret of SECRETS) if (r.fullStderr.includes(secret)) problems.push('a test secret appears in stderr');
+      for (const s of c.stderrNot || []) if (r.fullStderr.includes(s)) problems.push(`stderr shows "${s}"`);
     }
     for (const s of c.has || []) if (!text.includes(s)) problems.push(`missing "${s}"`);
     for (const s of c.not || []) if (text.includes(s)) problems.push(`still shows "${s}"`);
