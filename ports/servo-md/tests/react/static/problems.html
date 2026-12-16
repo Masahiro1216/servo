@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="UTF-8"><title>Problems</title></head>
+<body>
+<div id="root"></div>
+<!-- A script that does not exist, a failed request nobody handles, and an
+     uncaught exception: the page ends up nearly empty. -->
+<script src="/static/missing-app.js"></script>
+<script>
+fetch('/api/fail').then(function (r) { return r.json(); }).then(function (d) {
+  document.getElementById('root').textContent = 'never ' + d.items.length;
+});
+setTimeout(function () { throw new Error('render crashed'); }, 100);
+</script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="UTF-8"><title>Message ping-pong</title></head>
+<body>
+<p>Ping-pong started</p>
+<script>
+// Endless MessageChannel round trips: tasks that never wait on time.
+var ch = new MessageChannel(), n = 0;
+ch.port1.onmessage = function () { n++; ch.port2.postMessage(n); };
+ch.port2.onmessage = function () { ch.port1.postMessage(n); };
+ch.port1.postMessage(0);
+</script>
+</body>
+</html>

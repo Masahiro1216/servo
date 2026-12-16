@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="UTF-8"><title>Busy wait</title></head>
+<body>
+<p id="out">Busy waiting...</p>
+<script>
+// Spins on the clock for 300 ms, then writes the result.
+setTimeout(function () {
+  var t = performance.now();
+  while (performance.now() - t < 300) {}
+  document.getElementById('out').textContent = 'Busy wait done';
+}, 10);
+</script>
+</body>
+</html>

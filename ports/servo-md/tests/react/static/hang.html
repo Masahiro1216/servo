@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="UTF-8"><title>Hang</title></head>
+<body>
+<p>Hang page ready</p>
+<script>
+// A request the server never answers.
+fetch('/api/hang').then(function () { document.body.append('hang answered'); });
+</script>
+</body>
+</html>

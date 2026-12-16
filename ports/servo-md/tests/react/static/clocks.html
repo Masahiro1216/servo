@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="UTF-8"><title>Clocks</title>
+<style>@keyframes spin { from { opacity: 0 } to { opacity: 1 } } #a { animation: spin 100s linear; }</style>
+</head>
+<body>
+<div id="a">animated</div>
+<p id="out">Reading clocks...</p>
+<script>
+// Read every page-visible clock, wait 1000 ms with setTimeout, read again.
+// All clocks must have moved by at least 1000 ms and by the same amount
+// (50 ms of slack for a frame boundary).
+function eventStamp() { var e = new Event('x'); return e.timeStamp; }
+function animTime() { var a = document.getElementById('a').getAnimations()[0]; return a ? a.currentTime : NaN; }
+function read(cb) {
+  requestAnimationFrame(function (raf) {
+    cb({ date: Date.now(), perf: performance.now(), raf: raf, event: eventStamp(),
+         timeline: document.timeline.currentTime, anim: animTime() });
+  });
+}
+read(function (a) {
+  setTimeout(function () {
+    read(function (b) {
+      var d = {}, ok = true, lo = Infinity, hi = -Infinity;
+      for (var k in a) {
+        d[k] = Math.round(b[k] - a[k]);
+        if (!(d[k] >= 995)) ok = false;
+        lo = Math.min(lo, d[k]); hi = Math.max(hi, d[k]);
+      }
+      if (hi - lo > 50) ok = false;
+      document.getElementById('out').textContent = (ok ? 'clock-ok ' : 'clock-mismatch ') + JSON.stringify(d);
+    });
+  }, 1000);
+});
+</script>
+</body>
+</html>

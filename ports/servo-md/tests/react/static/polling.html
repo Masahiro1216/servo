@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="UTF-8"><title>Polling</title></head>
+<body>
+<h1>Polling page</h1>
+<p id="out">No polls yet</p>
+<script>
+// Polls the same URL every 50 ms and shows the count, so the text never
+// settles. Fast-forwarding would fire these back to back.
+var n = 0;
+setInterval(function () {
+  fetch('/api/items').then(function () { n++; document.getElementById('out').textContent = 'Polls done ' + n; });
+}, 50);
+</script>
+</body>
+</html>

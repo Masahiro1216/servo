@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="UTF-8"><title>Timeout chain</title></head>
+<body>
+<p>Timeout chain started</p>
+<script>
+// An endless setTimeout(0) chain that never changes the page.
+var n = 0;
+(function tick() { n++; setTimeout(tick, 0); })();
+</script>
+</body>
+</html>
