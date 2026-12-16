@@ -87,9 +87,19 @@ pub struct IDBTransaction {
     // An unique identifier, used to commit and revert this transaction
     // FIXME:(rasviitanen) Replace this with a channel
     serial_number: u64,
+    /// Counted as unfinished work in `servo_base::virtual_time` until finished.
+    counted_unfinished: Cell<bool>,
 }
 
 impl IDBTransaction {
+    /// Set the transaction's state to finished.
+    fn set_finished(&self) {
+        self.finished.set(true);
+        if self.counted_unfinished.replace(false) {
+            servo_base::virtual_time::async_operation_finished();
+        }
+    }
+
     fn new_inherited(
         connection: &IDBDatabase,
         mode: IDBTransactionMode,
@@ -97,7 +107,9 @@ impl IDBTransaction {
         scope: &DOMStringList,
         serial_number: u64,
     ) -> IDBTransaction {
+        servo_base::virtual_time::async_operation_started();
         IDBTransaction {
+            counted_unfinished: Cell::new(true),
             eventtarget: EventTarget::new_inherited(),
             object_store_names: Dom::from_ref(scope),
             mode,
@@ -611,7 +623,7 @@ impl IDBTransaction {
                 }
                 // https://w3c.github.io/IndexedDB/#transaction-lifetime
                 // Step 6: When a transaction is committed or aborted, its state is set to finished.
-                this.finished.set(true);
+                this.set_finished();
                 this.version_change_old_version.set(None);
                 this.version_change_old_object_store_names.safe_borrow_mut(cx.no_gc()).take();
                 this.notify_backend_transaction_finished();
@@ -648,7 +660,7 @@ impl IDBTransaction {
                 }
                 // https://w3c.github.io/IndexedDB/#commit-transaction
                 // Step 5.2: Set transaction’s state to finished.
-                this.finished.set(true);
+                this.set_finished();
                 let global = this.global();
                 let event = Event::new(
                     cx,

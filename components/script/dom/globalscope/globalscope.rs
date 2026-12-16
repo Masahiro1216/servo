@@ -2613,6 +2613,13 @@ impl GlobalScope {
             if let Some(dedicated) = self.downcast::<DedicatedWorkerGlobalScope>() {
                 dedicated.forward_error_to_worker_object(error_info);
             } else if self.is::<Window>() {
+                servo_base::virtual_time::note_problem(
+                    "exception",
+                    format!(
+                        "{} at {}:{}",
+                        error_info.message, error_info.filename, error_info.lineno
+                    ),
+                );
                 // Step 7.3. Otherwise, the user agent may report exception to a developer console.
                 #[cfg(feature = "devtools")]
                 if let Some(ref chan) = self.devtools_chan {
@@ -3146,12 +3153,16 @@ impl GlobalScope {
         context: Listener,
         task_source: SendableTaskSource,
     ) {
+        let request_id = format!("{:?}", request_builder.id);
         self.fetch_group_mut().fetch_with_options(
             request_builder,
             NetworkListener::new(context, task_source),
             None, /* state */
             false,
         );
+        // The browser asks for the favicon on its own: not the page's work, and a
+        // missing one is not the page's failure.
+        servo_base::virtual_time::request_cancelled(&request_id);
     }
 
     pub(crate) fn unminify_js(&self) -> bool {

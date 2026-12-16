@@ -47,8 +47,13 @@ const cases = [
   { name: 'virtual-list (limit)', path: '/virtual-list/',
     has: ['Virtual list heading', 'Virtual row 1', 'Virtual row 20'], not: ['Virtual row 10000'] },
   // Never idle: must print the real content and stop in reasonable time.
-  { name: 'live', path: '/live/', has: ['Live heading', 'Initial data count 2'], not: ['Loading initial data...'], maxSeconds: 10,
-    report: (r) => (r.uses || []).includes('sse') ? [] : ['report does not mention sse'],
+  // Its text shows a ticking clock, so it never stops changing: the right end is
+  // "changing" (exit 4, a warning), with the real content printed. Event streams
+  // run on real time, so the run is not deterministic.
+  { name: 'live', path: '/live/', has: ['Live heading', 'Initial data count 2'], not: ['Loading initial data...'], maxSeconds: 12,
+    exit: 4, end: ['changing'],
+    report: (r) => [...((r.uses || []).includes('sse') ? [] : ['report does not mention sse']),
+      ...(r.deterministic === false ? [] : ['deterministic should be false'])],
     // Chrome's virtual time never advances while the event stream is open.
     skipChrome: true },
   { name: 'storage', path: '/storage/', has: ['Signed in view for Guest'], not: ['Reading stored state...'] },

@@ -69,12 +69,48 @@ pub struct TimerScheduler {
 
     /// The current timer id, used to generate new ones.
     current_id: usize,
+
+    /// A clock to use instead of [`Instant::now`] (a page's virtual clock). With one,
+    /// nothing waits on real time: timers that are not due yet only run after the
+    /// clock is moved and the owning event loop is woken.
+    #[ignore_malloc_size_of = "Function pointer"]
+    clock: Option<fn() -> Instant>,
 }
 
 impl TimerScheduler {
+    /// Use `clock` instead of real time (see [`Self::clock`]).
+    pub fn set_clock(&mut self, clock: fn() -> Instant) {
+        self.clock = Some(clock);
+    }
+
+    /// Whether this scheduler runs on a clock other than real time.
+    pub fn has_clock(&self) -> bool {
+        self.clock.is_some()
+    }
+
+    fn now(&self) -> Instant {
+        self.clock.map(|clock| clock()).unwrap_or_else(Instant::now)
+    }
+
+    /// Whether the next timer is due now.
+    pub fn has_due_timer(&self) -> bool {
+        self.queue
+            .peek()
+            .is_some_and(|event| event.for_time <= self.now())
+    }
+
+    /// The number of timers waiting.
+    pub fn len(&self) -> usize {
+        self.queue.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.queue.is_empty()
+    }
+
     /// Schedule a new timer for on this [`TimerScheduler`].
     pub fn schedule_timer(&mut self, request: TimerEventRequest) -> TimerId {
-        let for_time = Instant::now() + request.duration;
+        let for_time = self.now() + request.duration;
 
         let id = TimerId(self.current_id);
         self.current_id += 1;
@@ -99,9 +135,11 @@ impl TimerScheduler {
         self.queue
             .peek()
             .map(|event| {
-                let now = Instant::now();
+                let now = self.now();
                 if event.for_time < now {
                     after(Duration::ZERO)
+                } else if self.clock.is_some() {
+                    never()
                 } else {
                     after(event.for_time - now)
                 }
@@ -117,7 +155,7 @@ impl TimerScheduler {
     /// Dispatch any timer events from this [`TimerScheduler`]'s `queue` when `now` is
     /// past the due time of the event.
     pub fn dispatch_completed_timers(&mut self) {
-        let now = Instant::now();
+        let now = self.now();
         loop {
             match self.queue.peek() {
                 // Dispatch the event if its due time is past.

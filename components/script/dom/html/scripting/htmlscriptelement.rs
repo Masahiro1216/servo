@@ -1020,6 +1020,17 @@ impl HTMLScriptElement {
         let script = match result {
             // Step 4. If el's result is null, then fire an event named error at el, and return.
             Err(_) => {
+                let src = self
+                    .upcast::<Element>()
+                    .get_string_attribute(&local_name!("src"));
+                servo_base::virtual_time::note_problem(
+                    "script-failed",
+                    if src.is_empty() {
+                        "inline script".to_owned()
+                    } else {
+                        String::from(src)
+                    },
+                );
                 self.upcast::<EventTarget>().fire_event(cx, atom!("error"));
                 return;
             },

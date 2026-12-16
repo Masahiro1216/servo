@@ -147,6 +147,12 @@ pub(crate) unsafe fn create_global_object<D: DomTypes>(
 
     let mut options = RealmOptions::default();
     options.creationOptions_.traceGlobal_ = Some(trace);
+    // On a page thread with virtual time on, `Date` reads the page clock through
+    // SpiderMonkey's time precision hook, which only applies to realms that ask for it.
+    let page_clock = servo_base::virtual_time::applies_here();
+    if page_clock {
+        options.behaviors_.clampAndJitterTime_ = true;
+    }
     options.creationOptions_.sharedMemoryAndAtomics_ = false;
     if use_system_compartment {
         options.creationOptions_.compSpec_ = CompartmentSpecifier::NewCompartmentAndZone;
@@ -179,6 +185,14 @@ pub(crate) unsafe fn create_global_object<D: DomTypes>(
         )
     });
     assert!(!rval.is_null());
+    if page_clock {
+        unsafe {
+            js::jsapi::JS::SetRealmReduceTimerPrecisionCallerType(
+                js::rust::get_object_realm(rval.get()),
+                js::jsapi::JS::RTPCallerTypeToken { value: 0 },
+            );
+        }
+    }
 
     // Initialize the reserved slots before doing anything that can GC, to
     // avoid getting trace hooks called on a partially initialized object.

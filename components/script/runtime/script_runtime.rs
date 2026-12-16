@@ -518,6 +518,12 @@ pub(crate) fn notify_about_rejected_promises(cx: &mut JSContext, global: &Global
                         &global,
                         |cx: &mut JSContext| stringify_handle_value(cx, reason.handle()),
                     );
+                    if global.is::<Window>() {
+                        servo_base::virtual_time::note_problem(
+                            "exception",
+                            format!("unhandled rejection: {reason_string}"),
+                        );
+                    }
                     Console::internal_error(
                         cx,
                         &global,
@@ -533,6 +539,20 @@ pub(crate) fn notify_about_rejected_promises(cx: &mut JSContext, global: &Global
             }
         })
     );
+}
+
+/// SpiderMonkey's hook for `Date.now()` and `new Date()`: gets the real time in
+/// microseconds and returns the time `Date` should see. It must not GC.
+extern "C" fn page_clock_for_date(
+    real_micros: f64,
+    _caller: js::jsapi::JS::RTPCallerTypeToken,
+    _cx: *mut RawJSContext,
+) -> f64 {
+    if !servo_base::virtual_time::applies_here() {
+        return real_micros;
+    }
+    servo_base::virtual_time::note_page_clock_read();
+    servo_base::virtual_time::virtual_wall_micros()
 }
 
 /// Data that is sent to SpiderMonkey runtime callbacks as a pointer, which allows access
@@ -704,6 +724,14 @@ impl Runtime {
                 Some(promise_rejection_tracker),
                 ptr::null_mut(),
             );
+
+            // `Date` reads the page clock on page threads with virtual time on. Window
+            // realms opt in when they are created (see `create_global_object`).
+            if servo_base::virtual_time::virtual_time_enabled() {
+                js::jsapi::JS::SetReduceMicrosecondTimePrecisionCallback(Some(
+                    page_clock_for_date,
+                ));
+            }
 
             RegisterScriptEnvironmentPreparer(
                 cx.raw_cx(),

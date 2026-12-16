@@ -662,7 +662,10 @@ impl EventSourceMethods<crate::DomTypeHolder> for EventSource {
         };
 
         let task_source = global.task_manager().networking_task_source().into();
+        let request_id = format!("{:?}", request.id);
         global.fetch(request, context, task_source);
+        // An event stream stays open on purpose: report it, never wait for it.
+        servo_base::virtual_time::request_is_stream(&request_id);
 
         // Step 16 Return ev.
         Ok(event_source)
@@ -739,6 +742,8 @@ impl EventSourceTimeoutCallback {
         // Step 5.4: Fetch request and process the response obtained in this fashion, if
         // any, as described earlier in this section.
         let task_source = global.task_manager().networking_task_source().into();
+        let request_id = format!("{:?}", request.id);
         global.fetch(request, self.event_source_context, task_source);
+        servo_base::virtual_time::request_is_stream(&request_id);
     }
 }

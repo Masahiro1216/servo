@@ -93,6 +93,7 @@ use servo_base::id::{
     ServiceWorkerId, WebViewId, WorkerId,
 };
 use servo_base::threadboost::{BoostAffinity, ThreadPriority};
+use servo_base::virtual_time;
 use servo_base::{Epoch, generic_channel};
 #[cfg(feature = "webgl")]
 use servo_canvas_traits::webgl::WebGLPipeline;
@@ -906,9 +907,26 @@ impl ScriptThread {
 
         let (image_cache_sender, image_cache_receiver) = unbounded();
 
+        // Idle reporting and the virtual page clock (off unless the embedder asked).
+        let (virtual_time_wake_sender, virtual_time_wake_receiver) = unbounded();
+        if virtual_time::monitoring() {
+            let task_port = task_queue.select().clone();
+            let constellation_port = constellation_receiver.clone();
+            let image_cache_port = image_cache_receiver.clone();
+            virtual_time::register_page_thread(
+                virtual_time_wake_sender,
+                Box::new(move || {
+                    !task_port.is_empty() ||
+                        !constellation_port.is_empty() ||
+                        !image_cache_port.is_empty()
+                }),
+            );
+        }
+
         let receivers = ScriptThreadReceivers {
             constellation_receiver,
             image_cache_receiver,
+            virtual_time_wake_receiver,
             #[cfg(feature = "devtools")]
             devtools_server_receiver,
             // Initialized to `never` until WebGPU is initialized.
@@ -989,7 +1007,13 @@ impl ScriptThread {
                     task_queue,
                     background_hang_monitor,
                     closing,
-                    timer_scheduler: Default::default(),
+                    timer_scheduler: RefCell::new({
+                        let mut scheduler = TimerScheduler::default();
+                        if virtual_time::virtual_time_enabled() {
+                            scheduler.set_clock(virtual_time::virtual_instant);
+                        }
+                        scheduler
+                    }),
                     js_runtime: Rc::new(runtime),
                     mutation_observers: Default::default(),
                     system_font_service: SystemFontServiceProxy::new(&state.system_font_service),
@@ -1047,6 +1071,33 @@ impl ScriptThread {
                 .task_manager()
                 .cancel_all_tasks_and_ignore_future_tasks();
         }
+    }
+
+    /// Tell the embedder (through `servo_base::virtual_time`) what this thread is waiting
+    /// for, right before it blocks for its next message.
+    fn report_virtual_time_state(&self) {
+        if !virtual_time::monitoring() {
+            return;
+        }
+        let timers = self.timer_scheduler.borrow();
+        let needs_rendering_update = self.needs_rendering_update.load(Ordering::Relaxed);
+        let next_timer = if timers.has_clock() {
+            timers.next_deadline().map(virtual_time::since_origin)
+        } else {
+            None
+        };
+        let animation_frames = self.documents.borrow().iter().any(|(_, document)| {
+            document.is_fully_active() &&
+                (document.animation_manager().running_animation_count() != 0 ||
+                    document.has_active_request_animation_frame_callbacks())
+        });
+        virtual_time::thread_sleeping(virtual_time::ThreadState {
+            generation: 0,
+            idle: !needs_rendering_update && !timers.has_due_timer(),
+            next_timer,
+            timers: timers.len(),
+            animation_frames,
+        });
     }
 
     /// Starts the script thread. After calling this method, the script thread will loop receiving
@@ -1109,7 +1160,8 @@ impl ScriptThread {
     ///
     /// Returns true if any reflows produced a new display list.
     pub(crate) fn update_the_rendering(&self, cx: &mut JSContext) -> bool {
-        self.last_render_opportunity_time.set(Some(Instant::now()));
+        self.last_render_opportunity_time
+            .set(Some(virtual_time::now_instant()));
         self.cancel_scheduled_update_the_rendering();
         self.needs_rendering_update.store(false, Ordering::Relaxed);
 
@@ -1324,7 +1376,7 @@ impl ScriptThread {
         // If animations are running and a reflow in this event loop iteration
         // produced a display list, rely on the renderer to inform us of the
         // next animation tick / rendering opportunity.
-        if running_animations && built_any_display_lists {
+        if running_animations && built_any_display_lists && !virtual_time::virtual_time_enabled() {
             return;
         }
 
@@ -1349,7 +1401,9 @@ impl ScriptThread {
         let time_since_last_rendering_opportunity = self
             .last_render_opportunity_time
             .get()
-            .map(|last_render_opportunity_time| Instant::now() - last_render_opportunity_time)
+            .map(|last_render_opportunity_time| {
+                virtual_time::now_instant().saturating_duration_since(last_render_opportunity_time)
+            })
             .unwrap_or(Duration::MAX)
             .min(animation_delay);
         self.schedule_update_the_rendering_timer_if_necessary(
@@ -1392,6 +1446,7 @@ impl ScriptThread {
         // Receive at least one message so we don't spinloop.
         debug!("Waiting for event.");
         let fully_active = self.get_fully_active_document_ids();
+        self.report_virtual_time_state();
         let mut event = self.receivers.recv(
             &self.task_queue,
             &self.timer_scheduler.borrow(),
@@ -1436,6 +1491,7 @@ impl ScriptThread {
 
         debug!("Processing {} messages", sequential.len());
         for message in sequential.drain(..) {
+            virtual_time::note_task_run();
             let result = match message
                 .pipeline_id()
                 .and_then(|id| self.documents.borrow().find_global(id))
@@ -1942,7 +1998,11 @@ impl ScriptThread {
                 *self.receivers.webgpu_receiver.borrow_mut() = port.route_preserving_errors();
             },
             ScriptThreadMessage::TickAllAnimations(_webviews) => {
-                self.set_needs_rendering_update();
+                // On a virtual clock, this thread schedules its own rendering updates on
+                // that clock; ticks from the renderer arrive on real time.
+                if !virtual_time::virtual_time_enabled() {
+                    self.set_needs_rendering_update();
+                }
             },
             ScriptThreadMessage::NoLongerWaitingOnAsychronousImageUpdates(pipeline_id) => {
                 if let Some(document) = self.documents.borrow().find_document(pipeline_id) {
@@ -3351,6 +3411,7 @@ impl ScriptThread {
 
     /// Handles a request to exit the script thread and shut down layout.
     fn handle_exit_script_thread_msg(&self, cx: &mut JSContext) {
+        virtual_time::unregister_page_thread();
         debug!("Exiting script thread.");
 
         let mut webview_and_pipeline_ids = Vec::new();

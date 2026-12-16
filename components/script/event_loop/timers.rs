@@ -575,7 +575,7 @@ impl OneshotTimers {
         let offset = self.suspension_offset.get();
         match self.suspended_since.get() {
             Some(suspend_time) => suspend_time - offset,
-            None => Instant::now() - offset,
+            None => servo_base::virtual_time::now_instant() - offset,
         }
     }
 
@@ -596,14 +596,14 @@ impl OneshotTimers {
         }
 
         debug!("Suspending timers.");
-        self.suspended_since.set(Some(Instant::now()));
+        self.suspended_since.set(Some(servo_base::virtual_time::now_instant()));
         self.invalidate_expected_event_id();
     }
 
     pub(crate) fn resume(&self) {
         // Resume is idempotent: do nothing if the timers are already resumed.
         let additional_offset = match self.suspended_since.get() {
-            Some(suspended_since) => Instant::now() - suspended_since,
+            Some(suspended_since) => servo_base::virtual_time::now_instant() - suspended_since,
             None => return warn!("Resuming an already resumed timer."),
         };
 

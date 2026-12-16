@@ -11,11 +11,21 @@
 // All clocks must have moved by at least 1000 ms and by the same amount
 // (50 ms of slack for a frame boundary).
 function eventStamp() { var e = new Event('x'); return e.timeStamp; }
-function animTime() { var a = document.getElementById('a').getAnimations()[0]; return a ? a.currentTime : NaN; }
+// Element.getAnimations() is missing in some engines (Servo 0.9): then the CSS
+// animation clock is checked through document.timeline only.
+function animTime() {
+  var el = document.getElementById('a');
+  if (!el.getAnimations) return undefined;
+  var a = el.getAnimations()[0];
+  return a ? a.currentTime : NaN;
+}
 function read(cb) {
   requestAnimationFrame(function (raf) {
-    cb({ date: Date.now(), perf: performance.now(), raf: raf, event: eventStamp(),
-         timeline: document.timeline.currentTime, anim: animTime() });
+    var r = { date: Date.now(), perf: performance.now(), raf: raf, event: eventStamp(),
+              timeline: document.timeline.currentTime };
+    var anim = animTime();
+    if (anim !== undefined) r.anim = anim;
+    cb(r);
   });
 }
 read(function (a) {

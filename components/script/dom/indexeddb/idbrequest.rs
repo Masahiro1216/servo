@@ -403,6 +403,8 @@ pub struct IDBRequest {
     source: MutNullableDom<IDBObjectStore>,
     transaction: MutNullableDom<IDBTransaction>,
     ready_state: Cell<IDBRequestReadyState>,
+    /// Counted as unfinished work in `servo_base::virtual_time` while pending.
+    counted_pending: Cell<bool>,
 }
 
 impl IDBRequest {
@@ -415,6 +417,10 @@ impl IDBRequest {
             source: Default::default(),
             transaction: Default::default(),
             ready_state: Cell::new(IDBRequestReadyState::Pending),
+            counted_pending: Cell::new({
+                servo_base::virtual_time::async_operation_started();
+                true
+            }),
         }
     }
 
@@ -428,6 +434,9 @@ impl IDBRequest {
 
     pub fn set_ready_state_done(&self) {
         self.ready_state.set(IDBRequestReadyState::Done);
+        if self.counted_pending.replace(false) {
+            servo_base::virtual_time::async_operation_finished();
+        }
     }
 
     pub fn set_result(&self, result: HandleValue) {
@@ -454,6 +463,9 @@ impl IDBRequest {
 
     pub fn unset_done_flag(&self) {
         self.ready_state.set(IDBRequestReadyState::Pending);
+        if !self.counted_pending.replace(true) {
+            servo_base::virtual_time::async_operation_started();
+        }
     }
 
     fn is_done(&self) -> bool {

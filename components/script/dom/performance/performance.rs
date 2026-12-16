@@ -619,6 +619,7 @@ impl PerformanceMethods<crate::DomTypeHolder> for Performance {
 
     /// <https://w3c.github.io/hr-time/#dom-performance-now>
     fn Now(&self) -> DOMHighResTimeStamp {
+        servo_base::virtual_time::note_page_clock_read();
         self.to_dom_high_res_time_stamp(CrossProcessInstant::now())
     }
 

@@ -146,6 +146,33 @@ pub(crate) trait FetchResponseListener: Send + 'static {
     fn process_content_length(&mut self, _request_id: RequestId, _size: usize) {}
 }
 
+/// Record a failed request for `servo_base::virtual_time` (HTTP error status or network
+/// error; cancellations do not count).
+fn note_request_failure(message: &FetchResponseMsg) {
+    let (request_id, reason) = match message {
+        FetchResponseMsg::ProcessResponse(request_id, Ok(metadata)) => {
+            let metadata = match metadata {
+                FetchMetadata::Unfiltered(metadata) => metadata,
+                FetchMetadata::Filtered { unsafe_, .. } => unsafe_,
+            };
+            let code = metadata.status.raw_code();
+            if code < 400 {
+                return;
+            }
+            (request_id, format!("HTTP {code}"))
+        },
+        FetchResponseMsg::ProcessResponse(request_id, Err(error)) |
+        FetchResponseMsg::ProcessResponseEOF(request_id, Err(error), _) => {
+            if matches!(error, NetworkError::LoadCancelled) {
+                return;
+            }
+            (request_id, format!("{error:?}"))
+        },
+        _ => return,
+    };
+    servo_base::virtual_time::request_failed(&format!("{request_id:?}"), reason);
+}
+
 /// An off-thread sink for async network event tasks. All such events are forwarded to
 /// a target thread, where they are invoked on the provided context object.
 pub(crate) struct NetworkListener<Listener: FetchResponseListener> {
@@ -179,6 +206,9 @@ impl<Listener: FetchResponseListener> NetworkListener<Listener> {
 
                 let is_eof = matches!(message, FetchResponseMsg::ProcessResponseEOF(..));
                 let request_id = message.request_id();
+                if servo_base::virtual_time::monitoring() {
+                    note_request_failure(&message);
+                }
 
                 if fetch_listener.should_invoke() {
                     match message {
@@ -207,6 +237,7 @@ impl<Listener: FetchResponseListener> NetworkListener<Listener> {
                     global
                         .fetch_group_mut()
                         .mark_fetch_request_as_done(&request_id);
+                    servo_base::virtual_time::request_finished(&format!("{request_id:?}"));
                 }
             }));
     }

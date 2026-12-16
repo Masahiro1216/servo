@@ -248,6 +248,7 @@ impl WebSocketMethods<crate::DomTypeHolder> for WebSocket {
         url: DOMString,
         protocols: Option<StringOrStringSequence>,
     ) -> Fallible<DomRoot<WebSocket>> {
+        servo_base::virtual_time::note_use("websocket");
         // Step 1. Let baseURL be this's relevant settings object's API base URL.
         let base_url = global.api_base_url();
         // Step 2. Let urlRecord be the result of applying the URL parser to url with baseURL.

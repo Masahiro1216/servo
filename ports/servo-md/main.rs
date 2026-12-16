@@ -2,19 +2,26 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-//! Minimal Servo-based fetcher (step 1 of the Servo path): load a URL
-//! headless, wait for a CSS selector, print the page's text content.
+//! servo-md: load a URL headless, wait until the page has finished what it is
+//! doing, and print the page's text. See DESIGN.md.
 //!
-//! usage: servo-md <url> [--wait <selector>] [--timeout <secs>]
+//! By default the page runs on a virtual clock that only moves when the page is
+//! waiting for nothing but time, so that, for the same server answers arriving in the
+//! same order, the page is read at the same point every time.
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use dpi::PhysicalSize;
+use servo::virtual_time;
 use servo::{
     EventLoopWaker, JSValue, LoadStatus, Preferences, RenderingContext, Servo, ServoBuilder,
     SoftwareRenderingContext, WebView, WebViewBuilder, WebViewDelegate,
 };
+
+const USAGE: &str = "usage: servo-md <url> [--wait <selector>] [--timeout <secs>] [--budget <secs>] \
+                     [--no-virtual-time]";
 
 #[derive(Clone)]
 struct NoopWaker;
@@ -32,6 +39,64 @@ impl WebViewDelegate for Delegate {
     }
 }
 
+struct Options {
+    url: url::Url,
+    wait: Option<String>,
+    /// Real time limit.
+    timeout: Duration,
+    /// How much page time to give the page (virtual, or real with --no-virtual-time).
+    budget: Duration,
+    virtual_time: bool,
+    /// Page time the text must stay the same for, when periodic work remains.
+    settle: Duration,
+    /// Real time after which a request (or IndexedDB work) is no longer waited for.
+    linger: Duration,
+    /// Requests to one URL after which the run stops (runaway polling).
+    poll_cap: u32,
+}
+
+fn parse_options() -> Options {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut url = None;
+    let mut options = Options {
+        url: url::Url::parse("about:blank").unwrap(),
+        wait: None,
+        timeout: Duration::from_secs(30),
+        budget: Duration::from_secs(10),
+        virtual_time: true,
+        settle: Duration::from_secs(2),
+        linger: Duration::from_secs(8),
+        poll_cap: 50,
+    };
+    let seconds = |value: Option<&String>| {
+        value
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|value| *value > 0.0)
+            .map(Duration::from_secs_f64)
+            .unwrap_or_else(|| usage())
+    };
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--wait" => options.wait = Some(it.next().cloned().unwrap_or_else(|| usage())),
+            "--timeout" => options.timeout = seconds(it.next()),
+            "--budget" => options.budget = seconds(it.next()),
+            "--no-virtual-time" => options.virtual_time = false,
+            _ if arg.starts_with("--") => usage(),
+            _ => url = Some(arg.clone()),
+        }
+    }
+    options.url = url
+        .and_then(|url| url::Url::parse(&url).ok())
+        .unwrap_or_else(|| usage());
+    options
+}
+
+fn usage() -> ! {
+    eprintln!("{USAGE}");
+    std::process::exit(2);
+}
+
 /// Evaluate `script` and spin the event loop until the result arrives.
 fn eval(servo: &Servo, webview: &WebView, script: &str, deadline: Instant) -> Option<JSValue> {
     let slot = Rc::new(std::cell::RefCell::new(None));
@@ -44,81 +109,388 @@ fn eval(servo: &Servo, webview: &WebView, script: &str, deadline: Instant) -> Op
     slot.borrow_mut().take().and_then(Result::ok)
 }
 
+const BODY_TEXT: &str = "document.body ? document.body.innerText : ''";
+
+#[derive(Clone, Copy, PartialEq)]
+enum End {
+    /// Nothing left to do.
+    Complete,
+    /// Only periodic work left, and the text did not change for `settle`.
+    Stable,
+    /// The budget ran out while the text was still changing.
+    Changing,
+    /// The real time limit ran out.
+    Timeout,
+}
+
+impl End {
+    fn name(self) -> &'static str {
+        match self {
+            End::Complete => "complete",
+            End::Stable => "stable",
+            End::Changing => "changing",
+            End::Timeout => "timeout",
+        }
+    }
+}
+
+/// Tracks the page text over page time.
+struct TextWatch {
+    text: Option<String>,
+    /// Page time of the last sample and of the last change.
+    sampled_at: Option<Duration>,
+    changed_at: Duration,
+    real_sampled_at: Instant,
+}
+
+impl TextWatch {
+    fn sample(&mut self, servo: &Servo, webview: &WebView, now: Duration, deadline: Instant) {
+        let text = match eval(servo, webview, BODY_TEXT, deadline) {
+            Some(JSValue::String(text)) => Some(text),
+            _ => None,
+        };
+        if text != self.text {
+            self.text = text;
+            self.changed_at = now;
+        }
+        self.sampled_at = Some(now);
+        self.real_sampled_at = Instant::now();
+    }
+
+    fn settled(&self, now: Duration, settle: Duration) -> bool {
+        self.sampled_at.is_some() && now.saturating_sub(self.changed_at) >= settle
+    }
+}
+
 fn main() {
     // Network code expects a process-wide TLS crypto provider (as in servoshell).
     rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .expect("Error initializing crypto provider");
 
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let mut url = None;
-    let mut wait = None;
-    let mut timeout = 30u64;
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "--wait" => wait = it.next().cloned(),
-            "--timeout" => timeout = it.next().and_then(|v| v.parse().ok()).unwrap_or(timeout),
-            _ => url = Some(a.clone()),
-        }
+    let options = parse_options();
+    let started = Instant::now();
+    let deadline = started + options.timeout;
+
+    if options.virtual_time {
+        virtual_time::enable_virtual_time();
+    } else {
+        virtual_time::enable_monitoring();
     }
-    let Some(url) = url.and_then(|u| url::Url::parse(&u).ok()) else {
-        eprintln!("usage: servo-md <url> [--wait <selector>] [--timeout <secs>]");
-        std::process::exit(2);
-    };
-    let deadline = Instant::now() + Duration::from_secs(timeout);
 
     let rendering_context: Rc<dyn RenderingContext> = Rc::new(
-        SoftwareRenderingContext::new(PhysicalSize { width: 1280, height: 800 })
-            .expect("software rendering context"),
+        SoftwareRenderingContext::new(PhysicalSize {
+            width: 1280,
+            height: 800,
+        })
+        .expect("software rendering context"),
     );
     rendering_context.make_current().expect("make_current");
+    // IntersectionObserver is off by default in Servo, but common in SPAs (lazy
+    // loading, infinite lists); without it such pages throw before rendering.
+    let preferences = Preferences {
+        dom_intersection_observer_enabled: true,
+        ..Preferences::default()
+    };
     let servo = ServoBuilder::default()
-        .preferences(Preferences::default())
+        .preferences(preferences)
         .event_loop_waker(Box::new(NoopWaker))
         .build();
     let webview = WebViewBuilder::new(&servo, rendering_context.clone())
         .delegate(Rc::new(Delegate))
-        .url(url)
+        .url(options.url.clone())
         .build();
 
-    while webview.load_status() != LoadStatus::Complete && Instant::now() < deadline {
+    // Page time: virtual, or real time since start.
+    let page_now = || {
+        if options.virtual_time {
+            virtual_time::elapsed()
+        } else {
+            started.elapsed()
+        }
+    };
+
+    let mut watch = TextWatch {
+        text: None,
+        sampled_at: None,
+        changed_at: Duration::ZERO,
+        real_sampled_at: Instant::now(),
+    };
+    let mut lingering: BTreeSet<String> = BTreeSet::new();
+    let mut lingering_async = false;
+    let mut notes: Vec<String> = Vec::new();
+    let mut budget_start: Option<Duration> = None;
+
+    let end = loop {
         servo.spin_event_loop();
         std::thread::sleep(Duration::from_millis(1));
-    }
 
-    if let Some(sel) = &wait {
-        let probe = format!(
-            "document.querySelector({}) !== null",
-            serde_quote(sel)
-        );
-        loop {
-            if matches!(eval(&servo, &webview, &probe, deadline), Some(JSValue::Boolean(true))) {
-                break;
-            }
-            if Instant::now() >= deadline {
-                eprintln!("timeout waiting for {sel}");
-                std::process::exit(3);
-            }
-            let pause = Instant::now() + Duration::from_millis(200);
-            while Instant::now() < pause {
-                servo.spin_event_loop();
-                std::thread::sleep(Duration::from_millis(1));
+        if Instant::now() >= deadline {
+            break End::Timeout;
+        }
+        if webview.load_status() != LoadStatus::Complete {
+            continue;
+        }
+        let budget_start = *budget_start.get_or_insert_with(page_now);
+
+        let snapshot = virtual_time::snapshot();
+        let report = virtual_time::report();
+        let now = page_now();
+
+        // Requests and IndexedDB work still waited for. Ones that take too long (in real
+        // time) are dropped from the wait; the run is then not deterministic.
+        for request in report.requests.values() {
+            if !request.stream && request.started.elapsed() >= options.linger {
+                lingering.insert(request.url.clone());
             }
         }
-    }
+        let waiting_requests = report
+            .requests
+            .values()
+            .filter(|request| !request.stream && !lingering.contains(&request.url))
+            .count();
+        if report.async_operations > 0 &&
+            report
+                .async_operations_changed
+                .is_some_and(|changed| changed.elapsed() >= options.linger)
+        {
+            lingering_async = true;
+        }
+        let waiting_async = report.async_operations > 0 && !lingering_async;
+        let waiting = waiting_requests > 0 || waiting_async;
 
-    match eval(&servo, &webview, "document.body ? document.body.innerText : ''", deadline) {
-        Some(JSValue::String(text)) => println!("{text}"),
+        // Runaway polling: stop at the cap.
+        if let Some((url, count)) = report
+            .requests_per_url
+            .iter()
+            .find(|(_, count)| **count >= options.poll_cap)
+        {
+            notes.push(format!("poll-cap: {count} requests to {url}"));
+            watch.sample(&servo, &webview, now, deadline);
+            break if watch.settled(now, options.settle) {
+                End::Stable
+            } else {
+                End::Changing
+            };
+        }
+
+        let wait_found = || match &options.wait {
+            None => true,
+            Some(selector) => matches!(
+                eval(
+                    &servo,
+                    &webview,
+                    &format!("document.querySelector({}) !== null", js_quote(selector)),
+                    deadline,
+                ),
+                Some(JSValue::Boolean(true))
+            ),
+        };
+
+        if snapshot.quiet && !waiting {
+            let nothing_scheduled = snapshot.timers == 0 && !snapshot.animation_frames;
+            let due_for_sample = watch
+                .sampled_at
+                .is_none_or(|at| now.saturating_sub(at) >= Duration::from_millis(100));
+            if nothing_scheduled || due_for_sample {
+                watch.sample(&servo, &webview, now, deadline);
+            }
+            if nothing_scheduled && wait_found() {
+                break End::Complete;
+            }
+            if !nothing_scheduled && watch.settled(now, options.settle) && wait_found() {
+                break End::Stable;
+            }
+            if now.saturating_sub(budget_start) >= options.budget {
+                break if watch.settled(now, options.settle) {
+                    End::Stable
+                } else {
+                    End::Changing
+                };
+            }
+            if options.virtual_time {
+                // Only time is left: move the clock to the next timer.
+                let next = snapshot
+                    .next_timer
+                    .filter(|next| *next > now)
+                    .unwrap_or(now + Duration::from_millis(4));
+                virtual_time::advance_to(next);
+            }
+            continue;
+        }
+
+        // Busy, or waiting for the network: the page may never go quiet (endless
+        // tasks), so also watch the text every so often.
+        if !waiting && watch.real_sampled_at.elapsed() >= Duration::from_millis(250) {
+            watch.sample(&servo, &webview, now, deadline);
+            if watch.settled(now, options.settle) && wait_found() {
+                break End::Stable;
+            }
+            if now.saturating_sub(budget_start) >= options.budget {
+                break if watch.settled(now, options.settle) {
+                    End::Stable
+                } else {
+                    End::Changing
+                };
+            }
+        }
+    };
+
+    let text = match eval(
+        &servo,
+        &webview,
+        BODY_TEXT,
+        Instant::now() + Duration::from_secs(5),
+    ) {
+        Some(JSValue::String(text)) => text,
         other => {
-            eprintln!("could not read page text: {other:?}");
+            eprintln!("servo-md: could not read page text: {other:?}");
             std::process::exit(1);
-        }
+        },
+    };
+    let wait_missing = options.wait.as_ref().is_some_and(|selector| {
+        !matches!(
+            eval(
+                &servo,
+                &webview,
+                &format!("document.querySelector({}) !== null", js_quote(selector)),
+                Instant::now() + Duration::from_secs(5),
+            ),
+            Some(JSValue::Boolean(true))
+        )
+    });
+    println!("{text}");
+
+    // What was left, and what went wrong.
+    let snapshot = virtual_time::snapshot();
+    let report = virtual_time::report();
+    if lingering_async {
+        notes.push("lingering IndexedDB work was not waited for".into());
     }
+    notes.extend(report.notes.iter().cloned());
+    let deterministic = options.virtual_time &&
+        lingering.is_empty() &&
+        !lingering_async &&
+        report.forced_advances == 0 &&
+        // Workers, event streams and WebSockets run on real time.
+        report.uses.is_empty() &&
+        end != End::Timeout;
+    let pending_requests: Vec<String> = report
+        .requests
+        .values()
+        .filter(|request| !request.stream)
+        .map(|request| request.url.clone())
+        .collect();
+    let streams: Vec<String> = report
+        .requests
+        .values()
+        .filter(|request| request.stream)
+        .map(|request| request.url.clone())
+        .collect();
+    let ok = report.problems.is_empty();
+    let real_ms = started.elapsed().as_millis();
+    let virtual_ms = if options.virtual_time {
+        virtual_time::elapsed().as_millis()
+    } else {
+        real_ms
+    };
+
+    eprintln!(
+        "servo-md: ended {} after {virtual_ms} ms of page time ({}), {real_ms} ms real",
+        end.name(),
+        if options.virtual_time { "virtual" } else { "real" },
+    );
+    if !deterministic {
+        eprintln!("servo-md: no determinism guarantee for this run");
+    }
+    let left = [
+        (!pending_requests.is_empty())
+            .then(|| format!("requests: {}", pending_requests.join(", "))),
+        (!streams.is_empty()).then(|| format!("open streams: {}", streams.join(", "))),
+        (snapshot.timers > 0).then(|| format!("timers: {}", snapshot.timers)),
+        snapshot
+            .animation_frames
+            .then(|| "animation frames or CSS animations".to_owned()),
+        (report.async_operations > 0)
+            .then(|| format!("IndexedDB operations: {}", report.async_operations)),
+    ];
+    for line in left.iter().flatten() {
+        eprintln!("servo-md: still pending: {line}");
+    }
+    for url in &lingering {
+        eprintln!("servo-md: not waited for (no answer in time): {url}");
+    }
+    for used in &report.uses {
+        eprintln!("servo-md: the page uses {used}; its work may continue after this read");
+    }
+    for (kind, detail) in &report.problems {
+        eprintln!("servo-md: problem: {kind}: {detail}");
+    }
+    for note in &notes {
+        eprintln!("servo-md: note: {note}");
+    }
+    if wait_missing {
+        eprintln!(
+            "servo-md: {} never appeared",
+            options.wait.as_deref().unwrap_or_default()
+        );
+    }
+
+    let json = format!(
+        "{{\"end\":{},\"ok\":{ok},\"deterministic\":{deterministic},\"virtual_time\":{},\
+         \"page_ms\":{virtual_ms},\"real_ms\":{real_ms},\"pending\":{{\"requests\":{},\
+         \"streams\":{},\"timers\":{},\"animation_frames\":{},\"async_operations\":{}}},\
+         \"lingering\":{},\"problems\":[{}],\"uses\":{},\"notes\":{}}}",
+        js_quote(end.name()),
+        options.virtual_time,
+        json_list(&pending_requests),
+        json_list(&streams),
+        snapshot.timers,
+        snapshot.animation_frames,
+        report.async_operations,
+        json_list(&lingering.iter().cloned().collect::<Vec<_>>()),
+        report
+            .problems
+            .iter()
+            .map(|(kind, detail)| format!(
+                "{{\"kind\":{},\"detail\":{}}}",
+                js_quote(kind),
+                js_quote(detail)
+            ))
+            .collect::<Vec<_>>()
+            .join(","),
+        json_list(&report.uses),
+        json_list(&notes),
+    );
+    eprintln!("servo-md-report {json}");
+
+    let code = if wait_missing {
+        3
+    } else if !ok {
+        6
+    } else {
+        match end {
+            End::Complete | End::Stable => 0,
+            End::Changing => 4,
+            End::Timeout => 5,
+        }
+    };
+    std::process::exit(code);
 }
 
-/// Quote a string as a JS string literal.
-fn serde_quote(s: &str) -> String {
+fn json_list(items: &[String]) -> String {
+    format!(
+        "[{}]",
+        items
+            .iter()
+            .map(|item| js_quote(item))
+            .collect::<Vec<_>>()
+            .join(",")
+    )
+}
+
+/// Quote a string as a JS (and JSON) string literal.
+fn js_quote(s: &str) -> String {
     let mut out = String::from("\"");
     for c in s.chars() {
         match c {

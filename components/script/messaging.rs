@@ -463,6 +463,11 @@ pub(crate) struct ScriptThreadReceivers {
     #[no_trace]
     #[cfg(feature = "webgpu")]
     pub(crate) webgpu_receiver: RefCell<RoutedReceiver<WebGPUMsg>>,
+
+    /// Wakes the event loop when the page's virtual clock moved, so that timers that
+    /// are now due run. See `servo_base::virtual_time`.
+    #[no_trace]
+    pub(crate) virtual_time_wake_receiver: Receiver<()>,
 }
 
 impl ScriptThreadReceivers {
@@ -482,6 +487,7 @@ impl ScriptThreadReceivers {
         #[cfg(feature = "devtools")]
         let devtools_index = select.recv(&self.devtools_server_receiver);
         let image_cache_index = select.recv(&self.image_cache_receiver);
+        let virtual_time_wake_index = select.recv(&self.virtual_time_wake_receiver);
 
         #[cfg(feature = "webgpu")]
         let webgpu_receiver = self.webgpu_receiver.borrow();
@@ -506,6 +512,10 @@ impl ScriptThreadReceivers {
                 )
             } else if index == image_cache_index {
                 MixedMessage::FromImageCache(operation.recv(&self.image_cache_receiver).unwrap())
+            } else if index == virtual_time_wake_index {
+                let _ = operation.recv(&self.virtual_time_wake_receiver);
+                while self.virtual_time_wake_receiver.try_recv().is_ok() {}
+                MixedMessage::TimerFired
             } else {
                 #[cfg(feature = "devtools")]
                 if index == devtools_index {
@@ -528,6 +538,34 @@ impl ScriptThreadReceivers {
                 unreachable!("select returned an unknown index {index}")
             }
         };
+
+        // With idle reporting on, first wait until a message is ready without taking it,
+        // then mark this thread busy, then take it: so the embedder never sees this
+        // thread idle while it holds a message (see `virtual_time::snapshot`).
+        if servo_base::virtual_time::monitoring() {
+            if timer_scheduler.has_clock() {
+                if !timer_scheduler.has_due_timer() {
+                    let _ = select.ready();
+                }
+            } else if let Some(deadline) = timer_scheduler.next_deadline() {
+                let _ = select.ready_deadline(deadline);
+            } else {
+                let _ = select.ready();
+            }
+            servo_base::virtual_time::thread_woke();
+        }
+
+        // On a virtual clock, timers never wait on real time: a due timer runs now, and
+        // the others run after the clock is moved (which wakes this loop).
+        if timer_scheduler.has_clock() {
+            if timer_scheduler.has_due_timer() {
+                return select
+                    .try_select()
+                    .map(message_from_operation)
+                    .unwrap_or(MixedMessage::TimerFired);
+            }
+            return message_from_operation(select.select());
+        }
 
         if let Some(deadline) = timer_scheduler.next_deadline() {
             select

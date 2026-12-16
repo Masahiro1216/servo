@@ -135,6 +135,11 @@ impl FetchGroup {
         request_object: Option<&Request>,
         cancelling_invalidates_salvageability: bool,
     ) {
+        servo_base::virtual_time::request_started(
+            format!("{:?}", request.id),
+            request.url.as_str().to_owned(),
+            request.destination == net_traits::request::Destination::Script,
+        );
         self.fetch_records.insert(
             NoTrace(request.id),
             FetchRecord {
@@ -207,11 +212,13 @@ impl FetchGroup {
         // so they do not need to be skipped here. This approach differs from the specification
         // text, but is behaviorally identical.
         let mut cancelled_any = false;
-        self.fetch_records.retain(|_, fetch_record| {
+        self.fetch_records.retain(|request_id, fetch_record| {
             let Some(controller) = fetch_record.controller.as_mut() else {
+                servo_base::virtual_time::request_cancelled(&format!("{:?}", request_id.0));
                 return false;
             };
             if !controller.keep_alive() {
+                servo_base::virtual_time::request_cancelled(&format!("{:?}", request_id.0));
                 controller.terminate();
                 if fetch_record.cancelling_invalidates_salvageability {
                     cancelled_any = true;

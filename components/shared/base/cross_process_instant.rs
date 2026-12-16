@@ -30,10 +30,29 @@ pub struct CrossProcessInstant {
 }
 
 impl CrossProcessInstant {
+    /// The current time. On page threads with virtual time enabled, this is the page
+    /// clock (see [`crate::virtual_time`]).
     pub fn now() -> Self {
+        if crate::virtual_time::applies_here() {
+            return Self {
+                value: crate::virtual_time::virtual_cross_process_nanos(),
+            };
+        }
         Self {
             value: platform::now(),
         }
+    }
+
+    /// The current real time, even on page threads with virtual time enabled.
+    pub fn real_now() -> Self {
+        Self {
+            value: platform::now(),
+        }
+    }
+
+    /// The raw value, for [`crate::virtual_time::enable_virtual_time`].
+    pub fn raw_nanos(&self) -> u64 {
+        self.value
     }
 
     /// Some unspecified time epoch. This is mainly useful for converting DOM's `timeOrigin` into a
